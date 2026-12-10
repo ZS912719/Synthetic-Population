@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -172,6 +174,30 @@ def build_review_prompts(
     return system_prompt, capped_user_prompt, truncated
 
 
+def _format_http_error_reason(status: int, raw_bytes: bytes, api_key: str) -> str:
+    """Extract a short redacted provider error message and log it to stderr."""
+    detail = ""
+    if raw_bytes:
+        text = raw_bytes[:512].decode("utf-8", errors="replace").strip()
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict):
+                err_obj = parsed.get("error")
+                if isinstance(err_obj, dict) and err_obj.get("message"):
+                    detail = str(err_obj["message"])
+                elif parsed.get("message"):
+                    detail = str(parsed["message"])
+        except json.JSONDecodeError:
+            detail = text
+        if not detail:
+            detail = text
+    detail = re.sub(r"\s+", " ", redact_secrets(detail, [api_key])).strip()[:120]
+    if detail:
+        print(f"Provider HTTP {status}: {detail}", file=sys.stderr)
+        return f"provider_http_{status}:{detail}"
+    return f"provider_http_{status}"
+
+
 def call_deepseek_review(
     config: PipelineConfig,
     api_key: str,
@@ -246,7 +272,7 @@ def call_deepseek_review(
                     raw_bytes = resp.read()
 
             if status in _TRANSIENT_CODES:
-                last_error = f"provider_http_{status}"
+                last_error = _format_http_error_reason(status, raw_bytes, api_key)
                 if attempt + 1 < max_attempts:
                     time.sleep(1.0)
                     continue
@@ -262,7 +288,7 @@ def call_deepseek_review(
             if status < 200 or status >= 300:
                 return {
                     "status": "unavailable",
-                    "reason": f"provider_http_{status}",
+                    "reason": _format_http_error_reason(status, raw_bytes, api_key),
                     "model": config.provider.model,
                     "calls_made": calls_made,
                     "usage": {},
@@ -304,7 +330,12 @@ def call_deepseek_review(
                 "payload": None,
             }
         except urllib.error.HTTPError as exc:
-            last_error = f"provider_http_{exc.code}"
+            err_bytes = b""
+            try:
+                err_bytes = exc.read()
+            except OSError:
+                err_bytes = b""
+            last_error = _format_http_error_reason(exc.code, err_bytes, api_key)
             if exc.code in _TRANSIENT_CODES and attempt + 1 < max_attempts:
                 time.sleep(1.0)
                 continue
