@@ -202,12 +202,14 @@ def load_config(
 
     pub_raw = raw.get("publisher_identity") or {}
     pub_login = str(environ.get("ISSUE_REVIEW_PUBLISHER_LOGIN") or pub_raw.get("expected_bot_login", "")).strip()
+    raw_user_id = str(environ.get("ISSUE_REVIEW_PUBLISHER_USER_ID") or "").strip()
+    raw_app_id = str(environ.get("ISSUE_REVIEW_PUBLISHER_APP_ID") or "").strip()
     pub_user_id = _parse_optional_int(
-        environ.get("ISSUE_REVIEW_PUBLISHER_USER_ID", pub_raw.get("expected_bot_user_id")),
+        raw_user_id if raw_user_id else pub_raw.get("expected_bot_user_id"),
         "publisher_identity.expected_bot_user_id",
     )
     pub_app_id = _parse_optional_int(
-        environ.get("ISSUE_REVIEW_PUBLISHER_APP_ID", pub_raw.get("expected_app_id")),
+        raw_app_id if raw_app_id else pub_raw.get("expected_app_id"),
         "publisher_identity.expected_app_id",
     )
     pub_actor_type = str(pub_raw.get("expected_actor_type", "Bot")).strip()
