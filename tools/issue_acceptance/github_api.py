@@ -207,6 +207,8 @@ class GitHubClient:
         actor_id: int | None,
         actor_type: str | None,
         config: PipelineConfig,
+        author_association: str | None = None,
+        event_name: str | None = None,
     ) -> ActorAuthResult:
         """Check whether the event actor is an authorized collaborator/maintainer or allowlisted bot."""
         resolved_type = (actor_type or "User").strip()
@@ -231,7 +233,32 @@ class GitHubClient:
         try:
             perm_data = self.request_json("GET", f"/repos/{owner}/{repo}/collaborators/{urllib.parse.quote(actor)}/permission")
         except GitHubAPIError as exc:
-            if exc.status in {403, 404}:
+            if exc.status == 403:
+                if event_name == "workflow_dispatch":
+                    return ActorAuthResult(
+                        authorized=True,
+                        actor=actor,
+                        actor_type=resolved_type,
+                        permission="workflow_dispatch_write",
+                        reason="workflow_dispatch_requires_write_permission",
+                    )
+                assoc = (author_association or "").strip().upper()
+                if assoc in {"OWNER", "MEMBER", "COLLABORATOR"}:
+                    return ActorAuthResult(
+                        authorized=True,
+                        actor=actor,
+                        actor_type=resolved_type,
+                        permission=f"association_{assoc.lower()}",
+                        reason="author_association_verified",
+                    )
+                return ActorAuthResult(
+                    authorized=False,
+                    actor=actor,
+                    actor_type=resolved_type,
+                    permission="none",
+                    reason="author_association_unauthorized",
+                )
+            if exc.status == 404:
                 return ActorAuthResult(
                     authorized=False,
                     actor=actor,
@@ -387,6 +414,8 @@ class GitHubClient:
                 }
             pr_head_sha = str(((pr_data.get("head") or {}).get("sha")) or "").lower()
             pr_base_sha = str(((pr_data.get("base") or {}).get("sha")) or "").lower()
+            pr_merged = bool(pr_data.get("merged"))
+            pr_merge_sha = str(pr_data.get("merge_commit_sha") or "").lower() if pr_merged else ""
             head_repo_full = str((((pr_data.get("head") or {}).get("repo")) or {}).get("full_name") or "")
             if head_repo_full and head_repo_full.lower() != f"{owner}/{repo}".lower():
                 return {
@@ -400,7 +429,8 @@ class GitHubClient:
                     "diff_text": "",
                     "pr_body": "",
                 }
-            if req_head and pr_head_sha and req_head != pr_head_sha:
+            allowed_pr_heads = {s for s in (pr_head_sha, pr_merge_sha) if s}
+            if req_head and allowed_pr_heads and req_head not in allowed_pr_heads:
                 return {
                     "status": "needs_clarification",
                     "reason": f"Requested head_sha {req_head} does not match PR #{pr_number} head {pr_head_sha}",

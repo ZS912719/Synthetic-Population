@@ -115,6 +115,7 @@ def run_collect(
     all_comments = github.fetch_all_comments(owner, repo, issue_number)
 
     # Suppress recursive triggers from the verified configured publisher itself.
+    trigger_comment = None
     if event_name == "issue_comment" and comment_id is not None:
         trigger_comment = next((c for c in all_comments if int(c.get("id") or 0) == int(comment_id)), None)
         if trigger_comment is not None and is_verified_publisher_comment(trigger_comment, config):
@@ -127,7 +128,31 @@ def run_collect(
                 "skip_reason": "verified_publisher_self_comment",
             }
 
-    auth = github.check_actor_authorized(owner, repo, actor, actor_id, actor_type, config)
+    trigger_association: str | None = None
+    if trigger_comment is not None:
+        trigger_association = str(trigger_comment.get("author_association") or "")
+    elif event_name == "issues":
+        issue_author = str((issue.get("user") or {}).get("login") or "")
+        if issue_author and actor == issue_author:
+            trigger_association = str(issue.get("author_association") or "")
+        else:
+            for c in all_comments:
+                if str((c.get("user") or {}).get("login") or "") == actor:
+                    assoc = str(c.get("author_association") or "").upper()
+                    if assoc in {"OWNER", "MEMBER", "COLLABORATOR"}:
+                        trigger_association = assoc
+                        break
+
+    auth = github.check_actor_authorized(
+        owner,
+        repo,
+        actor,
+        actor_id,
+        actor_type,
+        config,
+        author_association=trigger_association,
+        event_name=event_name,
+    )
     if not auth.authorized:
         # Policy: external_contributor_policy = silent_wait (zero comments, zero paid calls, zero tests).
         packet = {
@@ -162,6 +187,7 @@ def run_collect(
             u.get("id"),
             str(u.get("type") or "User"),
             config,
+            author_association=str(c.get("author_association") or ""),
         )
         authorized_commenters[login] = c_auth.authorized
 
@@ -427,8 +453,12 @@ def _recheck_freshness(
     if delivery.get("status") == "resolved" and isinstance(delivery.get("pull_request"), int):
         pr_data = github.request_json("GET", f"/repos/{owner}/{repo}/pulls/{delivery['pull_request']}")
         live_pr_head = str(((pr_data.get("head") or {}).get("sha")) or "").lower()
-        if live_pr_head and live_pr_head != str(delivery.get("head_sha") or "").lower():
-            return False, f"PR head moved from {delivery.get('head_sha')} to {live_pr_head}"
+        live_pr_merged = bool(pr_data.get("merged"))
+        live_merge_sha = str(pr_data.get("merge_commit_sha") or "").lower() if live_pr_merged else ""
+        allowed_live_heads = {s for s in (live_pr_head, live_merge_sha) if s}
+        expected_head = str(delivery.get("head_sha") or "").lower()
+        if allowed_live_heads and expected_head not in allowed_live_heads:
+            return False, f"PR head moved from {delivery.get('head_sha')} to {live_pr_head or live_merge_sha}"
 
     return True, "fresh"
 
@@ -557,7 +587,7 @@ def main(argv: list[str] | None = None) -> int:
         actor = os.environ.get("EVENT_ACTOR", "").strip()
         actor_id_raw = os.environ.get("EVENT_ACTOR_ID", "").strip()
         actor_id = int(actor_id_raw) if actor_id_raw.isdigit() else None
-        actor_type = os.environ.get("EVENT_ACTOR_TYPE", "User").strip()
+        actor_type = os.environ.get("EVENT_ACTOR_TYPE", "").strip() or "User"
         event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
         comment_id_raw = os.environ.get("EVENT_COMMENT_ID", "").strip()
         comment_id = int(comment_id_raw) if comment_id_raw.isdigit() else None

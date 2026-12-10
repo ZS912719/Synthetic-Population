@@ -147,6 +147,8 @@ class FakeGitHubServer:
         if method == "GET" and "/collaborators/" in route and route.endswith("/permission"):
             actor = route.split("/collaborators/")[1].split("/permission")[0]
             perm = self.permissions.get(actor)
+            if perm == "__403__":
+                return ok({"message": "Must have push access to view collaborator permission."}, 403)
             if perm is None:
                 return ok({"permission": "none"})
             return ok({"permission": perm})
@@ -717,6 +719,111 @@ class IssueAcceptanceOfflineTests(unittest.TestCase):
         self.assertNotIn("cache:", wf_text.split("setup-python@v5")[1].split("run:")[0])
         self.assertNotIn("github.event.issue.body", wf_text)
         self.assertNotIn("github.event.comment.body", wf_text)
+
+    def test_13_unset_env_vars_merged_pr_sha_and_403_auth_fallback(self) -> None:
+        # 1. Empty string Actions env vars cleanly fall back to config.json values.
+        unset_vars_env = {
+            "ISSUE_REVIEW_DISABLED": "",
+            "ISSUE_REVIEW_MODEL": "",
+            "ISSUE_REVIEW_API_ENDPOINT": "",
+            "ISSUE_REVIEW_ALLOWED_HOSTS": "",
+            "ISSUE_REVIEW_PUBLISHER_APP_ID": "",
+            "ISSUE_REVIEW_PUBLISHER_USER_ID": "",
+            "ISSUE_REVIEW_PUBLISHER_LOGIN": "",
+            "ISSUE_REVIEW_AUTO_CLOSE_COMPLETED": "",
+        }
+        cfg_unset = load_config(CONFIG_PATH, env=unset_vars_env)
+        self.assertEqual(cfg_unset.publisher_identity.expected_bot_user_id, 41898282)
+        self.assertEqual(cfg_unset.publisher_identity.expected_bot_login, "github-actions[bot]")
+        self.assertIsNone(cfg_unset.publisher_identity.expected_app_id)
+        self.assertEqual(cfg_unset.provider.model, "deepseek-v4.1-flash")
+
+        # 2. Merged PR accepts merge_commit_sha alongside head.sha in resolve & freshness recheck.
+        merge_sha = "3" * 40
+        body_merged = _sample_issue_body(
+            delivery_text=(
+                "```yaml\n"
+                "schema_version: 1\n"
+                "repository: ZS912719/Synthetic-Population\n"
+                "issue: 10\n"
+                f"base_sha: {BASE_SHA}\n"
+                f"head_sha: {merge_sha}\n"
+                "pull_request: 11\n"
+                "```\n"
+            )
+        )
+        _, crit_m = extract_acceptance_criteria(body_merged)
+        plan_m = extract_test_plan(body_merged)
+        fake_403 = FakeGitHubServer(
+            issue={
+                "number": 10,
+                "state": "open",
+                "title": "Merged PR smoke",
+                "body": body_merged,
+                "user": {"login": "ZS912719", "id": 1, "type": "User"},
+                "author_association": "OWNER",
+            },
+            comments=[
+                {
+                    "id": 300,
+                    "user": {"login": "ZS912719", "id": 1, "type": "User"},
+                    "author_association": "OWNER",
+                    "body": f"approve-acceptance: criteria_digest={crit_m} test_plan_digest={plan_m.test_plan_digest}",
+                },
+                {
+                    "id": 301,
+                    "user": {"login": "outsider", "id": 2, "type": "User"},
+                    "author_association": "NONE",
+                    "body": "External comment.",
+                },
+            ],
+            permissions={"ZS912719": "__403__", "outsider": "__403__", "collab": "__403__"},
+            prs={
+                11: {
+                    "head": {"sha": HEAD_SHA, "repo": {"full_name": "ZS912719/Synthetic-Population"}},
+                    "base": {"sha": BASE_SHA},
+                    "merged": True,
+                    "merge_commit_sha": merge_sha,
+                    "body": "Merged PR",
+                }
+            },
+            commits={merge_sha: {"sha": merge_sha, "parents": [{"sha": BASE_SHA}]}},
+            compares={
+                f"{BASE_SHA}...{merge_sha}": {
+                    "files": [{"filename": "tools/eval_fidelity.py", "status": "modified", "patch": "+pass"}],
+                    "commits": [],
+                }
+            },
+        )
+        gh_403 = GitHubClient(token="ro-token", transport=fake_403.transport)
+
+        # Read-only token 403 on /permission authorizes OWNER via author_association + approves comment digest.
+        pkt_owner, out_owner = run_collect(cfg_unset, gh_403, 10, "ZS912719", 1, "User", "issues", repo_root=REPO_ROOT)
+        self.assertEqual(pkt_owner["status"], "ready")
+        self.assertEqual(pkt_owner["delivery"]["status"], "resolved")
+        self.assertEqual(pkt_owner["delivery"]["head_sha"], merge_sha)
+        self.assertTrue(pkt_owner["approval"]["criteria_approved"])
+        self.assertTrue(pkt_owner["approval"]["test_plan_approved"])
+        self.assertEqual(out_owner["should_run_tests"], "true")
+
+        # Freshness recheck & publish accept merge_commit_sha cleanly.
+        ev_m = {"overall_status": "pass", "all_required_passed": True, "results": [{"id": "test-eval-fidelity", "environment": "linux-python", "status": "pass", "output_excerpt": "OK"}]}
+        payload_m = _valid_model_json(
+            findings=[{"id": "AC-1", "ac_id": "AC-1", "status": "pass", "sha": merge_sha, "path": "tools/eval_fidelity.py", "evidence": "Passed."}]
+        )
+        dec_m = run_publish(cfg_unset, gh_403, pkt_owner, ev_m, {"status": "ok", "payload": payload_m}, "https://github.com/ZS912719/Synthetic-Population/actions/runs/9")
+        self.assertTrue(dec_m.close_completed)
+
+        # External NONE user still gets silent_wait under 403; workflow_dispatch authorizes human; unverified bot stays rejected.
+        ext_pkt, ext_out = run_collect(cfg_unset, gh_403, 10, "outsider", 2, "User", "issue_comment", comment_id=301, repo_root=REPO_ROOT)
+        self.assertEqual(ext_pkt["status"], "unauthorized_silent_wait")
+        self.assertEqual(ext_out["should_review"], "false")
+
+        disp_auth = gh_403.check_actor_authorized("ZS912719", "Synthetic-Population", "collab", 3, "User", cfg_unset, event_name="workflow_dispatch")
+        self.assertTrue(disp_auth.authorized)
+
+        bot_auth = gh_403.check_actor_authorized("ZS912719", "Synthetic-Population", "evil[bot]", 999, "Bot", cfg_unset, author_association="COLLABORATOR")
+        self.assertFalse(bot_auth.authorized)
 
 
 if __name__ == "__main__":
