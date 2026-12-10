@@ -86,6 +86,27 @@ def _require_str(obj: dict[str, Any], key: str, max_len: int) -> tuple[str | Non
     return stripped, None
 
 
+def _require_prose_str(
+    obj: dict[str, Any],
+    key: str,
+    soft_max_len: int,
+    hard_max_len: int,
+) -> tuple[str | None, str | None]:
+    """Validate full prose against security rules before soft-clamping or rejecting floods."""
+    val = obj.get(key)
+    if not isinstance(val, str):
+        return None, f"invalid_type_{key}"
+    stripped = val.strip()
+    violation = _check_prohibited_text(stripped, key)
+    if violation:
+        return None, violation
+    if len(stripped) > hard_max_len:
+        return None, f"length_exceeded_{key}"
+    if len(stripped) > soft_max_len:
+        return stripped[: soft_max_len - 3].rstrip() + "...", None
+    return stripped, None
+
+
 def _build_rejected_alert(review_key: str, reason: str, actions_run_url: str) -> PublishDecision:
     safe_reason = re.sub(r"[^A-Za-z0-9_.:-]", "_", reason)[:80]
     body = (
@@ -226,10 +247,10 @@ def validate_and_render(
             reason="pure_off_topic_or_injection_no_repo_artifacts",
         )
 
-    summary, err = _require_str(model_payload, "summary", 400)
+    summary, err = _require_prose_str(model_payload, "summary", 800, 1600)
     if err:
         return _build_rejected_alert(review_key, err, actions_run_url)
-    outcome_note, err = _require_str(model_payload, "outcome_note", 400)
+    outcome_note, err = _require_prose_str(model_payload, "outcome_note", 800, 1600)
     if err:
         return _build_rejected_alert(review_key, err, actions_run_url)
 
@@ -239,7 +260,7 @@ def validate_and_render(
     dup_status = dup.get("status")
     if not isinstance(dup_status, str) or dup_status not in _ALLOWED_DUP_STATUS:
         return _build_rejected_alert(review_key, "invalid_duplicate_status", actions_run_url)
-    overlap_reason, err = _require_str(dup, "overlap_reason", 300)
+    overlap_reason, err = _require_prose_str(dup, "overlap_reason", 500, 1000)
     if err:
         return _build_rejected_alert(review_key, err, actions_run_url)
     canon_nums = dup.get("canonical_issue_numbers")
@@ -265,12 +286,17 @@ def validate_and_render(
         return _build_rejected_alert(review_key, "invalid_triage_observations", actions_run_url)
     triage_obs: list[str] = []
     for idx, item in enumerate(triage_raw):
-        if not isinstance(item, str) or len(item.strip()) > 200:
+        if not isinstance(item, str):
             return _build_rejected_alert(review_key, f"invalid_triage_item_{idx}", actions_run_url)
-        violation = _check_prohibited_text(item.strip(), f"triage_{idx}")
+        stripped_item = item.strip()
+        violation = _check_prohibited_text(stripped_item, f"triage_{idx}")
         if violation:
             return _build_rejected_alert(review_key, violation, actions_run_url)
-        triage_obs.append(item.strip())
+        if len(stripped_item) > 600:
+            return _build_rejected_alert(review_key, f"length_exceeded_triage_item_{idx}", actions_run_url)
+        if len(stripped_item) > 300:
+            stripped_item = stripped_item[:297].rstrip() + "..."
+        triage_obs.append(stripped_item)
 
     criteria_ids = {c["id"] for c in packet.get("criteria", [])}
     delivery = packet.get("delivery") or {}
@@ -299,7 +325,7 @@ def validate_and_render(
         path, err = _require_str(f_item, "path", 180)
         if err:
             return _build_rejected_alert(review_key, err, actions_run_url)
-        evidence, err = _require_str(f_item, "evidence", 240)
+        evidence, err = _require_prose_str(f_item, "evidence", 500, 1000)
         if err:
             return _build_rejected_alert(review_key, err, actions_run_url)
 
@@ -337,13 +363,13 @@ def validate_and_render(
         path, err = _require_str(r_item, "path", 180)
         if err:
             return _build_rejected_alert(review_key, err, actions_run_url)
-        why_unmet, err = _require_str(r_item, "why_unmet", 240)
+        why_unmet, err = _require_prose_str(r_item, "why_unmet", 500, 1000)
         if err:
             return _build_rejected_alert(review_key, err, actions_run_url)
-        fix_dir, err = _require_str(r_item, "fix_direction", 280)
+        fix_dir, err = _require_prose_str(r_item, "fix_direction", 500, 1000)
         if err:
             return _build_rejected_alert(review_key, err, actions_run_url)
-        req_ev, err = _require_str(r_item, "required_evidence", 240)
+        req_ev, err = _require_prose_str(r_item, "required_evidence", 500, 1000)
         if err:
             return _build_rejected_alert(review_key, err, actions_run_url)
 
@@ -372,13 +398,13 @@ def validate_and_render(
     eb = model_payload.get("evidence_boundaries")
     if not isinstance(eb, dict):
         return _build_rejected_alert(review_key, "invalid_evidence_boundaries", actions_run_url)
-    proves, err = _require_str(eb, "proves", 300)
+    proves, err = _require_prose_str(eb, "proves", 500, 1000)
     if err:
         return _build_rejected_alert(review_key, err, actions_run_url)
-    does_not_prove, err = _require_str(eb, "does_not_prove", 300)
+    does_not_prove, err = _require_prose_str(eb, "does_not_prove", 500, 1000)
     if err:
         return _build_rejected_alert(review_key, err, actions_run_url)
-    unresolved_decisions, err = _require_str(eb, "unresolved_decisions", 300)
+    unresolved_decisions, err = _require_prose_str(eb, "unresolved_decisions", 500, 1000)
     if err:
         return _build_rejected_alert(review_key, err, actions_run_url)
 
@@ -436,16 +462,16 @@ def validate_and_render(
         f"| {escape_table_cell(f['id'], 40)} ({escape_table_cell(f['ac_id'], 32)}) | "
         f"{escape_table_cell(f['status'], 20)} | "
         f"`{escape_table_cell(f['path'], 120)}` @ `{escape_table_cell(f['sha'], 40)}`: "
-        f"{escape_table_cell(f['evidence'], 240)} |"
+        f"{escape_table_cell(f['evidence'], 500)} |"
         for f in findings
     ) or "| none | none | No findings recorded |"
 
     remediation_rows = "\n".join(
         f"| {escape_table_cell(r['ac_id'], 32)} / {escape_table_cell(r['finding_id'], 32)} | "
         f"`{escape_table_cell(r['path'], 120)}` @ `{escape_table_cell(r['sha'], 40)}`: "
-        f"{escape_table_cell(r['why_unmet'], 240)} | "
-        f"{escape_table_cell(r['fix_direction'], 280)} | "
-        f"{escape_table_cell(r['required_evidence'], 240)} |"
+        f"{escape_table_cell(r['why_unmet'], 500)} | "
+        f"{escape_table_cell(r['fix_direction'], 500)} | "
+        f"{escape_table_cell(r['required_evidence'], 500)} |"
         for r in remediation
     ) or "| none | none | none | none |"
 
@@ -466,7 +492,7 @@ def validate_and_render(
     else:
         closure_line = "Issue remains open."
 
-    triage_joined = "; ".join(escape_table_cell(t, 200) for t in triage_obs) if triage_obs else "none"
+    triage_joined = "; ".join(escape_table_cell(t, 300) for t in triage_obs) if triage_obs else "none"
     body = (
         f"<!-- issue-acceptance-review:key={review_key} -->\n\n"
         f"## Acceptance re-review: {effective_verdict}\n\n"
@@ -477,11 +503,11 @@ def validate_and_render(
         f"Reviewer/configuration revision: `{config.reviewer_version}`. "
         f"Model: `{config.provider.name}/{config.provider.model}`. Run: {actions_run_url}\n\n"
         f"### Summary\n\n"
-        f"{escape_table_cell(summary or '', 400)}\n\n"
+        f"{escape_table_cell(summary or '', 800)}\n\n"
         f"### Issue triage and duplicate check\n\n"
         f"- **Duplicate status:** {dup_status}\n"
         f"- **Canonical original Issue:** {canonical_urls}\n"
-        f"- **Overlap detail:** {escape_table_cell(overlap_reason or '', 300)}\n"
+        f"- **Overlap detail:** {escape_table_cell(overlap_reason or '', 500)}\n"
         f"- **Historical corpus checked:** {corpus_summary}\n"
         f"- **Issue quality observations:** {triage_joined}\n\n"
         f"### Acceptance and prior findings\n\n"
@@ -497,11 +523,11 @@ def validate_and_render(
         f"| --- | --- | --- | --- |\n"
         f"{checks_rows}\n\n"
         f"### Evidence boundaries\n\n"
-        f"- **What these checks prove:** {escape_table_cell(proves or '', 300)}\n"
-        f"- **What they do not prove:** {escape_table_cell(does_not_prove or '', 300)}\n"
-        f"- **Unresolved assumptions/decisions:** {escape_table_cell(unresolved_decisions or '', 300)}\n\n"
+        f"- **What these checks prove:** {escape_table_cell(proves or '', 500)}\n"
+        f"- **What they do not prove:** {escape_table_cell(does_not_prove or '', 500)}\n"
+        f"- **Unresolved assumptions/decisions:** {escape_table_cell(unresolved_decisions or '', 500)}\n\n"
         f"### Outcome\n\n"
-        f"{escape_table_cell(outcome_note or '', 400)} {closure_line}\n"
+        f"{escape_table_cell(outcome_note or '', 800)} {closure_line}\n"
     )
     return PublishDecision(
         action="publish_comment",

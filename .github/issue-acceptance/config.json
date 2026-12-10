@@ -11,7 +11,7 @@
   "auto_close_duplicates": false,
   "provider": {
     "name": "deepseek",
-    "model": "deepseek-v4.1-flash",
+    "model": "deepseek-flash",
     "endpoint": "https://api.deepseek.com/chat/completions",
     "allowed_hosts": ["api.deepseek.com"],
     "api_key_secret_name": "DEEPSEEK_API_KEY",

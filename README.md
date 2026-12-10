@@ -573,5 +573,5 @@ deux ensembles S différents.
 This repository integrates an isolated GitHub Actions Issue triage and acceptance re-review pipeline in [the workflow](.github/workflows/issue-acceptance.yml) and [the Python stdlib engine](tools/issue_acceptance/cli.py).
 
 - **Documentation:** See [docs/issue-acceptance.md](docs/issue-acceptance.md) for architecture, actor gating, randomized-nonce prompt-injection isolation, dual-digest (`criteria_digest` + `test_plan_digest`) maintainer approval syntax, daily `$1.00` budget controls, and explicit trade-offs.
-- **Activation secret:** Configure `DEEPSEEK_API_KEY` in GitHub Repository Settings -> Secrets and variables -> Actions (model `deepseek-v4.1-flash`, policy config in [.github/issue-acceptance/config.json](.github/issue-acceptance/config.json)).
+- **Activation secret:** Configure `DEEPSEEK_API_KEY` in GitHub Repository Settings -> Secrets and variables -> Actions (model `deepseek-flash`, policy config in [.github/issue-acceptance/config.json](.github/issue-acceptance/config.json)).
 - **Local offline verification:** Run `python -m unittest discover -s tests -v` (set `NO_PROXY=127.0.0.1,localhost` if a local HTTP proxy intercepts loopback connections).

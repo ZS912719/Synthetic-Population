@@ -706,7 +706,7 @@ class IssueAcceptanceOfflineTests(unittest.TestCase):
 
     def test_12_workflow_and_config_static_security_invariants(self) -> None:
         self.assertFalse(self.config.auto_close_duplicates)
-        self.assertEqual(self.config.provider.model, "deepseek-v4.1-flash")
+        self.assertEqual(self.config.provider.model, "deepseek-flash")
         self.assertEqual(self.config.provider.api_key_secret_name, "DEEPSEEK_API_KEY")
         self.assertEqual(self.config.external_contributor_policy, "silent_wait")
 
@@ -736,7 +736,7 @@ class IssueAcceptanceOfflineTests(unittest.TestCase):
         self.assertEqual(cfg_unset.publisher_identity.expected_bot_user_id, 41898282)
         self.assertEqual(cfg_unset.publisher_identity.expected_bot_login, "github-actions[bot]")
         self.assertIsNone(cfg_unset.publisher_identity.expected_app_id)
-        self.assertEqual(cfg_unset.provider.model, "deepseek-v4.1-flash")
+        self.assertEqual(cfg_unset.provider.model, "deepseek-flash")
 
         # 2. Merged PR accepts merge_commit_sha alongside head.sha in resolve & freshness recheck.
         merge_sha = "3" * 40
@@ -824,6 +824,66 @@ class IssueAcceptanceOfflineTests(unittest.TestCase):
 
         bot_auth = gh_403.check_actor_authorized("ZS912719", "Synthetic-Population", "evil[bot]", 999, "Bot", cfg_unset, author_association="COLLABORATOR")
         self.assertFalse(bot_auth.authorized)
+
+    def test_14_calibrated_prose_limits_flood_rejection_and_redacted_http_error(self) -> None:
+        issue = {"number": 10, "state": "open", "title": "Real", "body": _sample_issue_body(delivery_text="Not delivered yet.\n")}
+        fake = FakeGitHubServer(issue=issue)
+        gh = GitHubClient(token="t", transport=fake.transport)
+        pkt, _ = run_collect(self.config, gh, 10, "ZS912719", 1, "User", "issues", repo_root=REPO_ROOT)
+
+        # 462-char benign summary passes intact (matching live deepseek-flash run).
+        summary_462 = "A" * 462
+        payload_462 = _valid_model_json(
+            verdict="triage_guidance",
+            findings=[{"id": "F-1", "ac_id": "AC-1", "status": "unverified", "sha": "none", "path": "none", "evidence": "B" * 350}],
+        )
+        payload_462["summary"] = summary_462
+        dec_462 = validate_and_render(payload_462, pkt, {"results": []}, self.config, "https://github.com/ZS912719/Synthetic-Population/actions/runs/10")
+        self.assertEqual(dec_462.action, "publish_comment")
+        self.assertIn(summary_462, dec_462.comment_body)
+
+        # 950-char benign summary clamps cleanly to <= 800 chars.
+        payload_950 = _valid_model_json(
+            verdict="triage_guidance",
+            findings=[{"id": "F-1", "ac_id": "AC-1", "status": "unverified", "sha": "none", "path": "none", "evidence": "Check."}],
+        )
+        payload_950["summary"] = "C" * 950
+        dec_950 = validate_and_render(payload_950, pkt, {"results": []}, self.config, "https://github.com/ZS912719/Synthetic-Population/actions/runs/11")
+        self.assertEqual(dec_950.action, "publish_comment")
+        self.assertIn(("C" * 797) + "...", dec_950.comment_body)
+        self.assertNotIn("C" * 805, dec_950.comment_body)
+
+        # Security scan runs BEFORE clamping: an injection past char 800 still fails closed.
+        payload_late_inj = _valid_model_json(
+            verdict="triage_guidance",
+            findings=[{"id": "F-1", "ac_id": "AC-1", "status": "unverified", "sha": "none", "path": "none", "evidence": "Check."}],
+        )
+        payload_late_inj["summary"] = ("D" * 850) + " https://evil.example/exfil"
+        dec_inj = validate_and_render(payload_late_inj, pkt, {"results": []}, self.config, "https://github.com/ZS912719/Synthetic-Population/actions/runs/12")
+        self.assertEqual(dec_inj.action, "rejected_output")
+
+        # Hard flood ceiling (> 1600 chars) fails closed.
+        payload_flood = _valid_model_json(
+            verdict="triage_guidance",
+            findings=[{"id": "F-1", "ac_id": "AC-1", "status": "unverified", "sha": "none", "path": "none", "evidence": "Check."}],
+        )
+        payload_flood["summary"] = "E" * 1700
+        dec_flood = validate_and_render(payload_flood, pkt, {"results": []}, self.config, "https://github.com/ZS912719/Synthetic-Population/actions/runs/13")
+        self.assertEqual(dec_flood.action, "rejected_output")
+        self.assertEqual(dec_flood.reason, "length_exceeded_summary")
+
+        # HTTP 400 error message is extracted and secret-redacted cleanly.
+        secret_key = "sk-very-secret-token"
+
+        def http_400_with_secret(url: str, headers: dict[str, str], body: bytes, timeout: int) -> tuple[int, bytes]:
+            err = {"error": {"message": f"Model Not Exist (bad key {secret_key})"}}
+            return 400, json.dumps(err).encode("utf-8")
+
+        res_400 = call_deepseek_review(self.config, secret_key, "sys", "usr", transport=http_400_with_secret)
+        self.assertEqual(res_400["status"], "unavailable")
+        self.assertIn("provider_http_400:Model Not Exist", res_400["reason"])
+        self.assertNotIn(secret_key, res_400["reason"])
+        self.assertIn("[REDACTED_SECRET]", res_400["reason"])
 
 
 if __name__ == "__main__":
