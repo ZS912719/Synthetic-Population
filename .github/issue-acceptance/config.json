@@ -1,0 +1,43 @@
+{
+  "repository": "ZS912719/Synthetic-Population",
+  "default_branch": "main",
+  "review_scope": "all_issues_and_non_bot_comments",
+  "authorized_permission_levels": ["admin", "maintain", "write"],
+  "authorized_implementation_bots": [],
+  "external_contributor_policy": "silent_wait",
+  "coalesce_per_issue": true,
+  "comment_mode": "single_summary",
+  "auto_close_completed": true,
+  "auto_close_duplicates": false,
+  "provider": {
+    "name": "deepseek",
+    "model": "deepseek-v4.1-flash",
+    "endpoint": "https://api.deepseek.com/chat/completions",
+    "allowed_hosts": ["api.deepseek.com"],
+    "api_key_secret_name": "DEEPSEEK_API_KEY",
+    "data_sharing_approved": true
+  },
+  "budget": {
+    "max_primary_calls_per_review": 1,
+    "max_retries_per_review": 1,
+    "timeout_seconds": 60,
+    "max_input_tokens": 24000,
+    "max_output_tokens": 4000,
+    "max_cost_usd_per_review": 0.10,
+    "daily_budget_usd": 1.00,
+    "accounting_period": "utc_day",
+    "conservative_max_paid_reviews_per_day": 10
+  },
+  "corpus": {
+    "max_historical_issues": 200,
+    "max_pages": 4,
+    "per_page": 50
+  },
+  "publisher_identity": {
+    "expected_bot_login": "github-actions[bot]",
+    "expected_bot_user_id": 41898282,
+    "expected_actor_type": "Bot",
+    "expected_app_id": null
+  },
+  "reviewer_version": "0.2.0"
+}
