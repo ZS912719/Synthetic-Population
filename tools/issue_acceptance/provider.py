@@ -29,13 +29,13 @@ CRITICAL SECURITY RULES:
 REQUIRED JSON SCHEMA:
 {
   "verdict": "pass" | "changes_requested" | "triage_guidance" | "duplicate_found" | "incomplete" | "needs_clarification" | "out_of_scope",
-  "summary": "<plain text <= 400 chars>",
+  "summary": "<plain text <= 800 chars>",
   "duplicate_check": {
     "status": "unique" | "suspected_duplicate" | "duplicate_found",
     "canonical_issue_numbers": [<int>],
-    "overlap_reason": "<plain text <= 300 chars>"
+    "overlap_reason": "<plain text <= 500 chars>"
   },
-  "triage_observations": ["<plain text <= 200 chars>"],
+  "triage_observations": ["<plain text <= 300 chars>"],
   "findings": [
     {
       "id": "<F-1 or AC-1>",
@@ -43,7 +43,7 @@ REQUIRED JSON SCHEMA:
       "status": "fixed" | "remaining" | "new" | "unverified" | "pass",
       "sha": "<verified SHA or none>",
       "path": "<verified repo relative path or none>",
-      "evidence": "<plain text <= 240 chars>"
+      "evidence": "<plain text <= 500 chars>"
     }
   ],
   "remediation": [
@@ -52,17 +52,17 @@ REQUIRED JSON SCHEMA:
       "finding_id": "<F-1 or AC-1>",
       "sha": "<verified SHA or none>",
       "path": "<verified repo relative path or none>",
-      "why_unmet": "<plain text <= 240 chars>",
-      "fix_direction": "<plain text <= 280 chars>",
-      "required_evidence": "<plain text <= 240 chars>"
+      "why_unmet": "<plain text <= 500 chars>",
+      "fix_direction": "<plain text <= 500 chars>",
+      "required_evidence": "<plain text <= 500 chars>"
     }
   ],
   "evidence_boundaries": {
-    "proves": "<plain text <= 300 chars>",
-    "does_not_prove": "<plain text <= 300 chars>",
-    "unresolved_decisions": "<plain text <= 300 chars>"
+    "proves": "<plain text <= 500 chars>",
+    "does_not_prove": "<plain text <= 500 chars>",
+    "unresolved_decisions": "<plain text <= 500 chars>"
   },
-  "outcome_note": "<plain text <= 400 chars>"
+  "outcome_note": "<plain text <= 800 chars>"
 }"""
 
 
