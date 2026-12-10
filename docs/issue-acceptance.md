@@ -9,7 +9,7 @@ flowchart LR
     E[Issue / Comment / Dispatch] --> C[collect: Gate actor, load history, wrap nonces]
     C -->|External non-write actor| SW[Silent wait: zero comments, zero tests, zero paid calls]
     C -->|Resolved SHA + approved test plan| T[run_authorized_tests: isolated, cache-mode none]
-    C -->|Commitless or clarification| R[review: DeepSeek deepseek-v4.1-flash JSON only]
+    C -->|Commitless or clarification| R[review: DeepSeek deepseek-flash JSON only]
     T --> R
     R --> P[publish: Freshness check, guardrails, template render]
     P -->|Guarded out_of_scope| SK[Silent skip on GitHub - Actions log only]
@@ -39,11 +39,11 @@ flowchart LR
 
 - Every untrusted field (Issue title/body, comments, Open+Closed history, PR body, commit messages, diffs, and test logs) is stripped of HTML comments/control characters and wrapped in per-run randomized nonce delimiters (`<<<UNTRUSTED_DATA_<nonce>:<field>>>>`).
 - `out_of_scope` silent skipping on GitHub (logging only to Actions) is allowed **only** when deterministic checks confirm no linked commits/PRs, no `AC-*` criteria, and no test-plan/delivery artifacts exist; otherwise `out_of_scope` fails closed as `rejected_output`.
-- Publisher guardrails validate schema, field lengths, grounded `AC-*`/SHA/file paths, flatten/escape table cells (`\n`, `|`, `#`, ```` ``` ````), and reject raw HTML, Markdown images, unverified URLs, forged bot markers, `@mentions`, line-leading `/slash` commands, and `Closes/Fixes/Resolves #N` keywords. Any failure discards all model text and posts a static `rejected_output` notice with the Actions run link.
+- Publisher guardrails validate schema, field lengths (scanning full prose against all prohibited security patterns before soft-clamping benign prose to 800/500/300 chars and failing closed above 2x flood ceilings), grounded `AC-*`/SHA/file paths, flatten/escape table cells (`\n`, `|`, `#`, ```` ``` ````), and reject raw HTML, Markdown images, unverified URLs, forged bot markers, `@mentions`, line-leading `/slash` commands, and `Closes/Fixes/Resolves #N` keywords. Any failure discards all model text and posts a static `rejected_output` notice with the Actions run link.
 
 ## DeepSeek Configuration, Budget, and Kill Switch
 
-- **Provider & model:** `deepseek` / `deepseek-v4.1-flash` via `https://api.deepseek.com/chat/completions` (`allowed_hosts: ["api.deepseek.com"]`, cross-host redirects blocked). Sending repository diffs, Issue bodies, and comments to DeepSeek is approved for authorized runs; secret values are never logged or sent to candidate tests.
+- **Provider & model:** `deepseek` / `deepseek-flash` (official API model ID for DeepSeek-V4.1-Flash) via `https://api.deepseek.com/chat/completions` (`allowed_hosts: ["api.deepseek.com"]`, cross-host redirects blocked). Sending repository diffs, Issue bodies, and comments to DeepSeek is approved for authorized runs; secret values are never logged or sent to candidate tests. Non-2xx HTTP error details are secret-redacted before logging.
 - **Required GitHub Secret:** Configure `DEEPSEEK_API_KEY` in Repository Settings -> Secrets and variables -> Actions.
 - **Per-review & daily ceilings:** Max 1 primary call + max 1 transient retry, 60s timeout, <= 24,000 input tokens, <= 4,000 output tokens, conservative `$0.10`/review, and `$1.00`/UTC-day hard ceiling (max 10 started `review` jobs per UTC day). Configure a hard account spending limit in the DeepSeek console as defense in depth.
 - **Optional non-secret repo variables:** `ISSUE_REVIEW_MODEL`, `ISSUE_REVIEW_API_ENDPOINT`, `ISSUE_REVIEW_ALLOWED_HOSTS`, `ISSUE_REVIEW_AUTO_CLOSE_COMPLETED`, `ISSUE_REVIEW_PUBLISHER_APP_ID`, `ISSUE_REVIEW_PUBLISHER_USER_ID`, `ISSUE_REVIEW_PUBLISHER_LOGIN`.
