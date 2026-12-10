@@ -174,6 +174,19 @@ def build_review_prompts(
     return system_prompt, capped_user_prompt, truncated
 
 
+def _strip_json_code_fence(content: str) -> str:
+    """Strip optional outer Markdown ```json ... ``` fences from model JSON output."""
+    text = content.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if len(lines) >= 2 and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    return text
+
+
 def _format_http_error_reason(status: int, raw_bytes: bytes, api_key: str) -> str:
     """Extract a short redacted provider error message and log it to stderr."""
     detail = ""
@@ -252,6 +265,8 @@ def call_deepseek_review(
 
     for attempt in range(max_attempts):
         calls_made += 1
+        finish_reason = "unknown"
+        parsed_usage: dict[str, Any] = {}
         try:
             if transport is not None:
                 status, raw_bytes = transport(
@@ -296,6 +311,7 @@ def call_deepseek_review(
                 }
 
             envelope = json.loads(raw_bytes.decode("utf-8"))
+            parsed_usage = envelope.get("usage") if isinstance(envelope.get("usage"), dict) else {}
             choices = envelope.get("choices") or []
             if not choices:
                 return {
@@ -303,10 +319,12 @@ def call_deepseek_review(
                     "reason": "provider_empty_choices",
                     "model": config.provider.model,
                     "calls_made": calls_made,
-                    "usage": envelope.get("usage") or {},
+                    "usage": parsed_usage,
                     "payload": None,
                 }
-            content = str(((choices[0].get("message") or {}).get("content")) or "").strip()
+            finish_reason = str(choices[0].get("finish_reason") or "unknown")
+            raw_content = str(((choices[0].get("message") or {}).get("content")) or "").strip()
+            content = _strip_json_code_fence(raw_content)
             parsed_json = json.loads(content)
             if not isinstance(parsed_json, dict):
                 raise ValueError("Model JSON root is not an object")
@@ -316,7 +334,7 @@ def call_deepseek_review(
                 "reason": "provider_response_received",
                 "model": config.provider.model,
                 "calls_made": calls_made,
-                "usage": envelope.get("usage") or {},
+                "usage": parsed_usage,
                 "payload": parsed_json,
             }
 
@@ -361,12 +379,18 @@ def call_deepseek_review(
                 "payload": None,
             }
         except (json.JSONDecodeError, ValueError, KeyError, TypeError) as exc:
+            comp_tokens = parsed_usage.get("completion_tokens", 0)
+            diag = redact_secrets(
+                f"provider_malformed_output:{type(exc).__name__}:finish_reason={finish_reason}:completion_tokens={comp_tokens}",
+                [api_key],
+            )
+            print(f"Provider malformed output: {diag}", file=sys.stderr)
             return {
                 "status": "unavailable",
-                "reason": redact_secrets(f"provider_malformed_output:{type(exc).__name__}", [api_key]),
+                "reason": diag,
                 "model": config.provider.model,
                 "calls_made": calls_made,
-                "usage": {},
+                "usage": parsed_usage,
                 "payload": None,
             }
 
