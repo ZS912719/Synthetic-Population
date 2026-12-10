@@ -45,7 +45,7 @@ flowchart LR
 
 - **Provider & model:** `deepseek` / `deepseek-flash` (official API model ID for DeepSeek-V4.1-Flash) via `https://api.deepseek.com/chat/completions` (`allowed_hosts: ["api.deepseek.com"]`, cross-host redirects blocked). Sending repository diffs, Issue bodies, and comments to DeepSeek is approved for authorized runs; secret values are never logged or sent to candidate tests. Non-2xx HTTP error details are secret-redacted before logging.
 - **Required GitHub Secret:** Configure `DEEPSEEK_API_KEY` in Repository Settings -> Secrets and variables -> Actions.
-- **Per-review & daily ceilings:** Max 1 primary call + max 1 transient retry, 60s timeout, <= 24,000 input tokens, <= 4,000 output tokens, conservative `$0.10`/review, and `$1.00`/UTC-day hard ceiling (max 10 started `review` jobs per UTC day). Configure a hard account spending limit in the DeepSeek console as defense in depth.
+- **Per-review & daily ceilings:** Max 1 primary call + max 1 transient retry, 60s timeout, <= 24,000 input tokens, <= 8,192 output tokens (shared with `deepseek-flash` default thinking/reasoning tokens), conservative `$0.10`/review, and `$1.00`/UTC-day hard ceiling (max 10 started `review` jobs per UTC day). Configure a hard account spending limit in the DeepSeek console as defense in depth.
 - **Optional non-secret repo variables:** `ISSUE_REVIEW_MODEL`, `ISSUE_REVIEW_API_ENDPOINT`, `ISSUE_REVIEW_ALLOWED_HOSTS`, `ISSUE_REVIEW_AUTO_CLOSE_COMPLETED`, `ISSUE_REVIEW_PUBLISHER_APP_ID`, `ISSUE_REVIEW_PUBLISHER_USER_ID`, `ISSUE_REVIEW_PUBLISHER_LOGIN`.
 - **Disable switch:** Set repository variable `ISSUE_REVIEW_DISABLED=true` to halt all automated collection, test runs, model calls, and comments immediately.
 

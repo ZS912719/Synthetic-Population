@@ -885,6 +885,37 @@ class IssueAcceptanceOfflineTests(unittest.TestCase):
         self.assertNotIn(secret_key, res_400["reason"])
         self.assertIn("[REDACTED_SECRET]", res_400["reason"])
 
+    def test_15_thinking_output_cap_json_fence_and_finish_reason_diagnostics(self) -> None:
+        self.assertEqual(self.config.budget.max_output_tokens, 8192)
+        captured_req: dict[str, Any] = {}
+
+        def fenced_transport(url: str, headers: dict[str, str], body: bytes, timeout: int) -> tuple[int, bytes]:
+            captured_req.update(json.loads(body.decode("utf-8")))
+            fenced = "```json\n" + json.dumps(_valid_model_json(verdict="triage_guidance")) + "\n```"
+            envelope = {
+                "choices": [{"finish_reason": "stop", "message": {"content": fenced}}],
+                "usage": {"completion_tokens": 120},
+            }
+            return 200, json.dumps(envelope).encode("utf-8")
+
+        res_ok = call_deepseek_review(self.config, "sk-test", "sys", "usr", transport=fenced_transport)
+        self.assertEqual(res_ok["status"], "ok")
+        self.assertEqual(captured_req.get("max_tokens"), 8192)
+        self.assertNotIn("thinking", captured_req)
+
+        def truncated_transport(url: str, headers: dict[str, str], body: bytes, timeout: int) -> tuple[int, bytes]:
+            envelope = {
+                "choices": [{"finish_reason": "length", "message": {"content": '{"verdict": "incomp'}}],
+                "usage": {"completion_tokens": 8192, "completion_tokens_details": {"reasoning_tokens": 7900}},
+            }
+            return 200, json.dumps(envelope).encode("utf-8")
+
+        res_trunc = call_deepseek_review(self.config, "sk-test", "sys", "usr", transport=truncated_transport)
+        self.assertEqual(res_trunc["status"], "unavailable")
+        self.assertIn("finish_reason=length", res_trunc["reason"])
+        self.assertIn("completion_tokens=8192", res_trunc["reason"])
+        self.assertEqual(res_trunc["usage"].get("completion_tokens"), 8192)
+
 
 if __name__ == "__main__":
     unittest.main()
