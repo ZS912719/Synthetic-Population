@@ -427,8 +427,12 @@ def _recheck_freshness(
     if delivery.get("status") == "resolved" and isinstance(delivery.get("pull_request"), int):
         pr_data = github.request_json("GET", f"/repos/{owner}/{repo}/pulls/{delivery['pull_request']}")
         live_pr_head = str(((pr_data.get("head") or {}).get("sha")) or "").lower()
-        if live_pr_head and live_pr_head != str(delivery.get("head_sha") or "").lower():
-            return False, f"PR head moved from {delivery.get('head_sha')} to {live_pr_head}"
+        live_pr_merged = bool(pr_data.get("merged"))
+        live_merge_sha = str(pr_data.get("merge_commit_sha") or "").lower() if live_pr_merged else ""
+        allowed_live_heads = {s for s in (live_pr_head, live_merge_sha) if s}
+        expected_head = str(delivery.get("head_sha") or "").lower()
+        if allowed_live_heads and expected_head not in allowed_live_heads:
+            return False, f"PR head moved from {delivery.get('head_sha')} to {live_pr_head or live_merge_sha}"
 
     return True, "fresh"
 

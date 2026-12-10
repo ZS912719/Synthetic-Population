@@ -387,6 +387,8 @@ class GitHubClient:
                 }
             pr_head_sha = str(((pr_data.get("head") or {}).get("sha")) or "").lower()
             pr_base_sha = str(((pr_data.get("base") or {}).get("sha")) or "").lower()
+            pr_merged = bool(pr_data.get("merged"))
+            pr_merge_sha = str(pr_data.get("merge_commit_sha") or "").lower() if pr_merged else ""
             head_repo_full = str((((pr_data.get("head") or {}).get("repo")) or {}).get("full_name") or "")
             if head_repo_full and head_repo_full.lower() != f"{owner}/{repo}".lower():
                 return {
@@ -400,7 +402,8 @@ class GitHubClient:
                     "diff_text": "",
                     "pr_body": "",
                 }
-            if req_head and pr_head_sha and req_head != pr_head_sha:
+            allowed_pr_heads = {s for s in (pr_head_sha, pr_merge_sha) if s}
+            if req_head and allowed_pr_heads and req_head not in allowed_pr_heads:
                 return {
                     "status": "needs_clarification",
                     "reason": f"Requested head_sha {req_head} does not match PR #{pr_number} head {pr_head_sha}",
