@@ -115,6 +115,7 @@ def run_collect(
     all_comments = github.fetch_all_comments(owner, repo, issue_number)
 
     # Suppress recursive triggers from the verified configured publisher itself.
+    trigger_comment = None
     if event_name == "issue_comment" and comment_id is not None:
         trigger_comment = next((c for c in all_comments if int(c.get("id") or 0) == int(comment_id)), None)
         if trigger_comment is not None and is_verified_publisher_comment(trigger_comment, config):
@@ -127,7 +128,31 @@ def run_collect(
                 "skip_reason": "verified_publisher_self_comment",
             }
 
-    auth = github.check_actor_authorized(owner, repo, actor, actor_id, actor_type, config)
+    trigger_association: str | None = None
+    if trigger_comment is not None:
+        trigger_association = str(trigger_comment.get("author_association") or "")
+    elif event_name == "issues":
+        issue_author = str((issue.get("user") or {}).get("login") or "")
+        if issue_author and actor == issue_author:
+            trigger_association = str(issue.get("author_association") or "")
+        else:
+            for c in all_comments:
+                if str((c.get("user") or {}).get("login") or "") == actor:
+                    assoc = str(c.get("author_association") or "").upper()
+                    if assoc in {"OWNER", "MEMBER", "COLLABORATOR"}:
+                        trigger_association = assoc
+                        break
+
+    auth = github.check_actor_authorized(
+        owner,
+        repo,
+        actor,
+        actor_id,
+        actor_type,
+        config,
+        author_association=trigger_association,
+        event_name=event_name,
+    )
     if not auth.authorized:
         # Policy: external_contributor_policy = silent_wait (zero comments, zero paid calls, zero tests).
         packet = {
@@ -162,6 +187,7 @@ def run_collect(
             u.get("id"),
             str(u.get("type") or "User"),
             config,
+            author_association=str(c.get("author_association") or ""),
         )
         authorized_commenters[login] = c_auth.authorized
 
