@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import time
@@ -10,6 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from .parser import TestPlanParseResult
+
+_PYTHON_BIN_RE = re.compile(r"python(?:\d+(?:\.\d+)*)?(?:\.exe)?")
 
 # Only commands mapped in this trusted registry may execute during automated review.
 TRUSTED_TEST_REGISTRY: dict[str, tuple[str, ...]] = {
@@ -41,7 +44,7 @@ def _normalize_argv_tail(argv: list[str]) -> tuple[str, ...]:
     if not argv:
         return ()
     head = Path(argv[0]).name.lower()
-    if head in {"python", "python3", "python.exe"}:
+    if _PYTHON_BIN_RE.fullmatch(head):
         return ("python", *argv[1:])
     return tuple(argv)
 
