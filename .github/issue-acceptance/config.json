@@ -8,6 +8,7 @@
   "coalesce_per_issue": true,
   "comment_mode": "single_summary",
   "auto_close_completed": true,
+  "auto_close_not_planned": false,
   "auto_close_duplicates": false,
   "provider": {
     "name": "deepseek",
@@ -15,7 +16,8 @@
     "endpoint": "https://api.deepseek.com/chat/completions",
     "allowed_hosts": ["api.deepseek.com"],
     "api_key_secret_name": "DEEPSEEK_API_KEY",
-    "data_sharing_approved": true
+    "data_sharing_approved": true,
+    "thinking_mode": true
   },
   "budget": {
     "max_primary_calls_per_review": 1,
@@ -31,7 +33,24 @@
   "corpus": {
     "max_historical_issues": 200,
     "max_pages": 4,
-    "per_page": 50
+    "per_page": 50,
+    "max_open_milestones": 100,
+    "milestone_max_pages": 4,
+    "milestone_per_page": 50
+  },
+  "pr_duplicate_gate": {
+    "status_check_name": "pr-duplicate-gate",
+    "open_pr_max": 100,
+    "open_pr_max_pages": 2,
+    "merged_pr_window_days": 90,
+    "merged_pr_max": 100,
+    "merged_pr_max_pages": 4,
+    "max_historical_issues": 200,
+    "issue_max_pages": 4,
+    "per_page": 50,
+    "max_diff_files": 60,
+    "max_diff_chars": 24000,
+    "fork_pr_mode": "maintainer_dispatch"
   },
   "publisher_identity": {
     "expected_bot_login": "github-actions[bot]",
@@ -39,5 +58,5 @@
     "expected_actor_type": "Bot",
     "expected_app_id": null
   },
-  "reviewer_version": "0.2.0"
+  "reviewer_version": "0.4.0"
 }

@@ -25,237 +25,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  collect:
+  acceptance:
     if: github.event_name != 'issue_comment' || github.event.issue.pull_request == null
-    runs-on: ubuntu-latest
-    cache-mode: none
-    permissions:
-      contents: read
-      issues: read
-      pull-requests: read
-    outputs:
-      should_run_tests: ${{ steps.collect.outputs.should_run_tests }}
-      should_review: ${{ steps.collect.outputs.should_review }}
-      should_publish: ${{ steps.collect.outputs.should_publish }}
-      head_sha: ${{ steps.collect.outputs.head_sha }}
-      skip_reason: ${{ steps.collect.outputs.skip_reason }}
-    steps:
-      - name: Checkout trusted default branch
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          persist-credentials: false
-
-      - name: Set up Python 3.12 without cache
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Collect Issue packet and resolve revisions
-        id: collect
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
-          INPUT_ISSUE_NUMBER: ${{ inputs.issue_number }}
-          INPUT_FORCE_REREVIEW: ${{ inputs.force_rereview }}
-          EVENT_ACTOR: ${{ github.actor }}
-          EVENT_ACTOR_ID: ${{ github.actor_id }}
-          EVENT_ACTOR_TYPE: ${{ github.event.sender.type }}
-          EVENT_COMMENT_ID: ${{ github.event.comment.id }}
-          ISSUE_REVIEW_DISABLED: ${{ vars.ISSUE_REVIEW_DISABLED }}
-          ISSUE_REVIEW_MODEL: ${{ vars.ISSUE_REVIEW_MODEL }}
-          ISSUE_REVIEW_API_ENDPOINT: ${{ vars.ISSUE_REVIEW_API_ENDPOINT }}
-          ISSUE_REVIEW_ALLOWED_HOSTS: ${{ vars.ISSUE_REVIEW_ALLOWED_HOSTS }}
-          ISSUE_REVIEW_PUBLISHER_APP_ID: ${{ vars.ISSUE_REVIEW_PUBLISHER_APP_ID }}
-          ISSUE_REVIEW_PUBLISHER_USER_ID: ${{ vars.ISSUE_REVIEW_PUBLISHER_USER_ID }}
-          ISSUE_REVIEW_PUBLISHER_LOGIN: ${{ vars.ISSUE_REVIEW_PUBLISHER_LOGIN }}
-          ISSUE_REVIEW_AUTO_CLOSE_COMPLETED: ${{ vars.ISSUE_REVIEW_AUTO_CLOSE_COMPLETED }}
-        run: |
-          mkdir -p _work
-          python -m tools.issue_acceptance.cli collect \
-            --config .github/issue-acceptance/config.json \
-            --work-dir _work \
-            --repo-root .
-
-      - name: Upload collect packet
-        uses: actions/upload-artifact@v4
-        with:
-          name: collect-packet
-          path: _work/collect-packet.json
-          retention-days: 3
-
-  run_authorized_tests:
-    needs: [collect]
-    if: needs.collect.outputs.should_run_tests == 'true'
-    runs-on: ubuntu-latest
-    cache-mode: none
-    permissions:
-      contents: read
-    steps:
-      - name: Download collect packet
-        uses: actions/download-artifact@v4
-        with:
-          name: collect-packet
-          path: _work
-
-      - name: Checkout trusted tools from default branch
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          path: _trusted
-          persist-credentials: false
-
-      - name: Checkout verified candidate SHA
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.collect.outputs.head_sha }}
-          path: _candidate
-          persist-credentials: false
-
-      - name: Set up Python 3.12 without cache
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Run Issue-authorized offline tests in isolation
-        env:
-          PYTHONPATH: _trusted
-          PIP_NO_CACHE_DIR: "1"
-          UV_NO_CACHE: "1"
-        run: |
-          python -m tools.issue_acceptance.cli run-tests \
-            --config _trusted/.github/issue-acceptance/config.json \
-            --work-dir _work \
-            --candidate-dir _candidate
-
-      - name: Upload test evidence
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-evidence
-          path: _work/test-evidence.json
-          retention-days: 3
-
-  review:
-    needs: [collect, run_authorized_tests]
-    if: >-
-      always() &&
-      needs.collect.result == 'success' &&
-      needs.collect.outputs.should_review == 'true' &&
-      (needs.run_authorized_tests.result == 'success' || needs.run_authorized_tests.result == 'skipped')
-    runs-on: ubuntu-latest
-    cache-mode: none
-    permissions:
-      contents: read
-      actions: read
-    concurrency:
-      group: issue-acceptance-review-budget
-      cancel-in-progress: false
-    steps:
-      - name: Checkout trusted default branch
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          persist-credentials: false
-
-      - name: Download collect packet
-        uses: actions/download-artifact@v4
-        with:
-          name: collect-packet
-          path: _work
-
-      - name: Download test evidence
-        if: needs.run_authorized_tests.result == 'success'
-        uses: actions/download-artifact@v4
-        with:
-          name: test-evidence
-          path: _work
-
-      - name: Set up Python 3.12 without cache
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Run DeepSeek Issue review within daily budget
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-          ISSUE_REVIEW_DISABLED: ${{ vars.ISSUE_REVIEW_DISABLED }}
-          ISSUE_REVIEW_MODEL: ${{ vars.ISSUE_REVIEW_MODEL }}
-          ISSUE_REVIEW_API_ENDPOINT: ${{ vars.ISSUE_REVIEW_API_ENDPOINT }}
-          ISSUE_REVIEW_ALLOWED_HOSTS: ${{ vars.ISSUE_REVIEW_ALLOWED_HOSTS }}
-          ISSUE_REVIEW_PUBLISHER_APP_ID: ${{ vars.ISSUE_REVIEW_PUBLISHER_APP_ID }}
-          ISSUE_REVIEW_PUBLISHER_USER_ID: ${{ vars.ISSUE_REVIEW_PUBLISHER_USER_ID }}
-          ISSUE_REVIEW_PUBLISHER_LOGIN: ${{ vars.ISSUE_REVIEW_PUBLISHER_LOGIN }}
-          ISSUE_REVIEW_AUTO_CLOSE_COMPLETED: ${{ vars.ISSUE_REVIEW_AUTO_CLOSE_COMPLETED }}
-        run: |
-          python -m tools.issue_acceptance.cli review \
-            --config .github/issue-acceptance/config.json \
-            --work-dir _work
-
-      - name: Upload review result
-        uses: actions/upload-artifact@v4
-        with:
-          name: review-result
-          path: _work/review-result.json
-          retention-days: 3
-
-  publish:
-    needs: [collect, run_authorized_tests, review]
-    if: >-
-      always() &&
-      needs.collect.result == 'success' &&
-      needs.collect.outputs.should_publish == 'true' &&
-      (needs.review.result == 'success' || needs.review.result == 'skipped')
-    runs-on: ubuntu-latest
-    cache-mode: none
     permissions:
       contents: read
       issues: write
       pull-requests: read
-    steps:
-      - name: Checkout trusted default branch
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          persist-credentials: false
-
-      - name: Download collect packet
-        uses: actions/download-artifact@v4
-        with:
-          name: collect-packet
-          path: _work
-
-      - name: Download test evidence
-        if: needs.run_authorized_tests.result == 'success'
-        uses: actions/download-artifact@v4
-        with:
-          name: test-evidence
-          path: _work
-
-      - name: Download review result
-        if: needs.review.result == 'success'
-        uses: actions/download-artifact@v4
-        with:
-          name: review-result
-          path: _work
-
-      - name: Set up Python 3.12 without cache
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Validate guardrails, recheck freshness, and publish
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ISSUE_REVIEW_DISABLED: ${{ vars.ISSUE_REVIEW_DISABLED }}
-          ISSUE_REVIEW_MODEL: ${{ vars.ISSUE_REVIEW_MODEL }}
-          ISSUE_REVIEW_API_ENDPOINT: ${{ vars.ISSUE_REVIEW_API_ENDPOINT }}
-          ISSUE_REVIEW_ALLOWED_HOSTS: ${{ vars.ISSUE_REVIEW_ALLOWED_HOSTS }}
-          ISSUE_REVIEW_PUBLISHER_APP_ID: ${{ vars.ISSUE_REVIEW_PUBLISHER_APP_ID }}
-          ISSUE_REVIEW_PUBLISHER_USER_ID: ${{ vars.ISSUE_REVIEW_PUBLISHER_USER_ID }}
-          ISSUE_REVIEW_PUBLISHER_LOGIN: ${{ vars.ISSUE_REVIEW_PUBLISHER_LOGIN }}
-          ISSUE_REVIEW_AUTO_CLOSE_COMPLETED: ${{ vars.ISSUE_REVIEW_AUTO_CLOSE_COMPLETED }}
-        run: |
-          python -m tools.issue_acceptance.cli publish \
-            --config .github/issue-acceptance/config.json \
-            --work-dir _work
+      actions: read
+      checks: read
+    uses: ZS912719/ai-check-issue/.github/workflows/issue-acceptance-reusable.yml@0e687a2d96760048a808282201f6d43e8cc58c34
+    with:
+      config_path: .github/issue-acceptance/config.json
+      test_registry_path: .github/issue-acceptance/test-registry.json
+      default_branch: main
+      engine_ref: 0e687a2d96760048a808282201f6d43e8cc58c34
+      workflow_file: issue-acceptance.yml
+      issue_number: "${{ github.event.issue.number || inputs.issue_number }}"
+      event_name: "${{ github.event_name }}"
+      event_actor: "${{ github.actor }}"
+      event_actor_id: "${{ github.actor_id }}"
+      event_actor_type: "${{ github.event.sender.type || 'User' }}"
+      event_comment_id: "${{ github.event.comment.id }}"
+      force_rereview: ${{ inputs.force_rereview || false }}
+      disabled: "${{ vars.ISSUE_REVIEW_DISABLED }}"
+      model: "${{ vars.ISSUE_REVIEW_MODEL }}"
+      api_endpoint: "${{ vars.ISSUE_REVIEW_API_ENDPOINT }}"
+      allowed_hosts: "${{ vars.ISSUE_REVIEW_ALLOWED_HOSTS }}"
+      publisher_app_id: "${{ vars.ISSUE_REVIEW_PUBLISHER_APP_ID }}"
+      publisher_user_id: "${{ vars.ISSUE_REVIEW_PUBLISHER_USER_ID }}"
+      publisher_login: "${{ vars.ISSUE_REVIEW_PUBLISHER_LOGIN }}"
+      auto_close_completed: "${{ vars.ISSUE_REVIEW_AUTO_CLOSE_COMPLETED }}"
+      auto_close_not_planned: "${{ vars.ISSUE_REVIEW_AUTO_CLOSE_NOT_PLANNED }}"
+    secrets:
+      provider_api_key: ${{ secrets.DEEPSEEK_API_KEY }}
