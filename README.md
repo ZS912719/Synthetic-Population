@@ -1,5 +1,7 @@
 # Population synthétique : greedy colonne par colonne
 
+**English version:** [README.en.md](README.en.md)
+
 On reconstruit N individus décrits par K attributs catégoriels. La population doit respecter **exactement** des
 tables de marges et être la plus diversifiée possible. La diversité se mesure par l'**entropie de Shannon H(X)** de la
 population (voir [Mesurer la diversité](#mesurer-la-diversité--lentropie-hx)) ; le nombre de personas distinctes est
