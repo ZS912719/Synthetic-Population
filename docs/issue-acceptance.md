@@ -1,69 +1,70 @@
-# GitHub Issue Acceptance Review Pipeline
+# GitHub Issue Acceptance and PR Duplicate Gate Pipelines
 
-This repository uses an automated GitHub Actions pipeline based on `github-issue-acceptance` (`v0.2.0`) to review all Issues and non-bot follow-up comments, run Issue-authorized offline tests, detect Open+Closed duplicates, verify commits against numbered acceptance criteria (`AC-*`), and publish deterministic summary reviews.
+This repository runs an automated GitHub Actions governance, Issue triage, acceptance re-review, and PR duplicate-functionality gate pipeline aligned with `ai-check-issue` `v0.4.0`:
+
+- **Issue acceptance pipeline:** [.github/workflows/issue-acceptance.yml](.github/workflows/issue-acceptance.yml) invokes the SHA-pinned reusable workflow `ZS912719/ai-check-issue/.github/workflows/issue-acceptance-reusable.yml@0e687a2d96760048a808282201f6d43e8cc58c34`, backed by [.github/issue-acceptance/config.json](.github/issue-acceptance/config.json) and the trusted default-branch allowlist [.github/issue-acceptance/test-registry.json](.github/issue-acceptance/test-registry.json).
+- **PR duplicate-functionality merge gate:** [.github/workflows/pr-duplicate-gate.yml](.github/workflows/pr-duplicate-gate.yml) runs the pure Python 3.12 stdlib engine in [tools/pr_duplicate_gate/cli.py](tools/pr_duplicate_gate/cli.py) and publishes the fail-closed `pr-duplicate-gate` Required Status Check alongside templated PR reports ([.github/issue-acceptance/pr-gate-report.md](.github/issue-acceptance/pr-gate-report.md)).
 
 ## Architecture
 
 ```mermaid
-flowchart LR
-    E[Issue / Comment / Dispatch] --> C[collect: Gate actor, load history, wrap nonces]
+flowchart TD
+    E[Issue / Comment / Dispatch] --> C[collect: Gate actor, load Open Milestones & history, wrap nonces]
     C -->|External non-write actor| SW[Silent wait: zero comments, zero tests, zero paid calls]
-    C -->|Resolved SHA + approved test plan| T[run_authorized_tests: isolated, cache-mode none]
-    C -->|Commitless or clarification| R[review: DeepSeek deepseek-flash JSON only]
+    C -->|Resolved SHA + approved test plan| T[run_authorized_tests: test-registry.json on main, cache-mode none]
+    C -->|Commitless or clarification| R[review: DeepSeek deepseek-flash JSON only, billing_class ledger]
     T --> R
-    R --> P[publish: Freshness check, guardrails, template render]
+    R --> P[publish: Freshness check, full-raw security scan, soft clamp, render]
     P -->|Guarded out_of_scope| SK[Silent skip on GitHub - Actions log only]
     P -->|Guardrail fail| RO[Fail closed: static rejected_output alert]
-    P -->|Duplicate found| DC[Comment canonical URL and leave open]
+    P -->|Duplicate found| DC[Comment verified canonical URL and leave open]
     P -->|Pass + paired digest approvals + green tests| CL[Upsert summary comment and close as completed]
-    P -->|Otherwise| OP[Upsert summary comment and leave open]
+    P -->|Otherwise| OP[Upsert summary comment with copyable approval snippet and leave open]
+
+    PR[Pull request or maintainer dispatch] --> PRC[collect: Checkout main only, base..head diff + Open PRs + 90d/100 Merged PRs + Issues]
+    PRC -->|Fork PR on pull_request / truncated corpus| PRB[Fail closed: pr-duplicate-gate blocks merge, zero paid calls]
+    PRC -->|Ready| PRR[review: Isolated DeepSeek JSON check + paginated UTC-day budget ledger]
+    PRR --> PRP[pr-duplicate-gate: Verify head_sha freshness, same-repo non-self citations & guardrails]
+    PRP -->|Unique pass| PASS[Required Status Check PASSES + templated PR report]
+    PRP -->|Duplicate / drift / unavailable / rejected| BLOCK[Required Status Check FAILS to block merge + PR stays open]
 ```
 
 ## Technology Choices and Rationale
 
-- **Pure Python 3.12 stdlib (`tools/issue_acceptance/`):** Matches `pyproject.toml` (`dependencies = []`), avoiding third-party runtime packages in trusted collector/publisher jobs.
-- **Four-job GitHub Actions isolation (`.github/workflows/issue-acceptance.yml`):** Separates `collect`, `run_authorized_tests`, `review`, and `publish` at the job boundary so candidate code never receives `DEEPSEEK_API_KEY` or `issues: write`, and the workflow never grants `contents: write` or `pull-requests: write`.
-- **Platform cache isolation (`cache-mode: none`):** Declared at workflow top level and on `run_authorized_tests`, alongside disabled setup-action caching and `PIP_NO_CACHE_DIR=1` / `UV_NO_CACHE=1`, so candidate code cannot write shared Actions caches.
-- **Deterministic policy gate over model JSON:** The model emits schema-validated JSON; deterministic Python code enforces endpoint allowlisting, budget caps, grounding, HTML/image/URL/slash-command/closing-keyword rejection, template escaping, duplicate comment-only handling, and `completed` auto-closure.
+- **SHA-pinned Reusable Workflow (`0e687a2d96760048a808282201f6d43e8cc58c34`):** Eliminates ~3,244 lines of duplicated Issue-review engine code from `Synthetic-Population` while pinning an immutable 40-character engine commit and reading `.github/issue-acceptance/test-registry.json` strictly from `main`.
+- **Node 24-compatible Actions (`@v7` / `@v8`) & `cache-mode: none`:** Both pipelines enforce `cache-mode: none` at workflow and job scope, disable setup-action caching (`PIP_NO_CACHE_DIR=1`, `UV_NO_CACHE=1`), and isolate secrets strictly to `review` jobs.
+- **Pure Python 3.12 stdlib PR gate (`tools/pr_duplicate_gate/`):** Matches `pyproject.toml` (`dependencies = []`) and checks out `ref: main` only across all jobs—never checking out or executing untrusted candidate PR or fork code.
 
-## Operating Policy Summary
+## Issue Acceptance Policy Summary (`v0.4.0`)
 
-- **Event scope:** All `issues` (`opened`, `edited`, `reopened`), all non-PR `issue_comment` (`created`, `edited`), and `workflow_dispatch` (`issue_number`, optional `force_rereview`).
-- **Actor gate & external contributors:** Collaborators with `admin`, `maintain`, or `write` permission (plus any allowlisted implementation bots in `.github/issue-acceptance/config.json`) trigger reviews. External contributors without write permission trigger `silent_wait` (zero GitHub comments, zero model calls, zero test runs). Because `collect` keeps least-privilege `contents: read` (without `contents: write`), `/repos/{owner}/{repo}/collaborators/{actor}/permission` may return HTTP 403 for the default `GITHUB_TOKEN`; in that case the engine falls back to GitHub's trusted `author_association` (`OWNER`, `MEMBER`, `COLLABORATOR`) and `workflow_dispatch` (which GitHub gates on write access).
-- **Merged PR SHA support:** Delivery resolution and freshness checks accept either a PR's `head.sha` or (when merged) its `merge_commit_sha`.
-- **Concurrency & coalescing:** Rapid updates on the same Issue coalesce to the latest state (`cancel-in-progress: true`). Paid `review` jobs serialize globally under `issue-acceptance-review-budget` (`cancel-in-progress: false`).
-- **Comment mode:** Single bot summary comment updated in place (`comment_mode: single_summary`), recognized only when **both** the `<!-- issue-acceptance-review:key=... -->` marker and verified GitHub bot identity metadata (`github-actions[bot]`, user ID `41898282`, actor type `Bot`, or configured App ID) match.
-- **Duplicate handling:** Checks up to 200 Open+Closed Issues across 4 pages, verifies any cited canonical Issue exists in `ZS912719/Synthetic-Population` (non-self, non-circular), comments the original Issue URL(s), and **never auto-closes duplicates**.
+- **Event scope & actor gate:** Covers all `issues` (`opened`, `edited`, `reopened`), non-PR `issue_comment` (`created`, `edited`), and `workflow_dispatch`. Authorized `admin`/`maintain`/`write` collaborators (with HTTP 403 `author_association` / `workflow_dispatch` fallback preserving `contents: read`) trigger reviews; external contributors trigger `silent_wait`.
+- **Open Milestones roadmap triage:** Paginates Open Milestones inside randomized nonce envelopes, ignores Closed Milestones, skips roadmap rejection cleanly when zero Open Milestones exist, and deterministically exempts Issues already assigned a Milestone by a maintainer. `auto_close_not_planned` is explicitly **`false`** (comment-only guidance; never auto-closes off-roadmap Issues).
+- **Dual-digest `completed` auto-closure & copyable snippet:** `auto_close_completed` is **`true`**, closing an Issue as `completed` only when all `AC-*` criteria have fresh passing evidence, all required approved tests passed, the Issue is not a duplicate, and a verified write-permission maintainer posted:
+  ```text
+  approve-acceptance: criteria_digest=<64-hex-sha256> test_plan_digest=<64-hex-sha256>
+  ```
+  When approval is `pending` or `invalidated`, the deterministic report renders a copy-ready snippet block (strictly non-authorizing inside bot comments or Issue bodies).
+- **Duplicate handling:** Checks up to 200 Open+Closed Issues across 4 pages, verifies same-repo non-self non-circular URLs, comments canonical URL(s), and **never auto-closes duplicates**.
+- **Security-first soft clamping & placeholder filtering:** Scans the **entire raw string** of every model-authored field against prohibited patterns (raw HTML, Markdown images, unverified URLs, forged bot markers, `@mentions`, line-leading `/slash` commands, `Closes/Fixes/Resolves #N`) and grounded packet references before soft-clamping benign prose (`800`/`500`/`300` chars). Verified-publisher halted placeholder comments (`unavailable`, `rejected_output`, `budget_exhausted`, `stale`) are excluded from model history.
 
-## Untrusted Data Isolation and Guardrails
+## PR Duplicate-Functionality Merge Gate (`pr-duplicate-gate`)
 
-- Every untrusted field (Issue title/body, comments, Open+Closed history, PR body, commit messages, diffs, and test logs) is stripped of HTML comments/control characters and wrapped in per-run randomized nonce delimiters (`<<<UNTRUSTED_DATA_<nonce>:<field>>>>`).
-- `out_of_scope` silent skipping on GitHub (logging only to Actions) is allowed **only** when deterministic checks confirm no linked commits/PRs, no `AC-*` criteria, and no test-plan/delivery artifacts exist; otherwise `out_of_scope` fails closed as `rejected_output`.
-- Publisher guardrails validate schema, field lengths (scanning full prose against all prohibited security patterns before soft-clamping benign prose to 800/500/300 chars and failing closed above 2x flood ceilings), grounded `AC-*`/SHA/file paths, flatten/escape table cells (`\n`, `|`, `#`, ```` ``` ````), and reject raw HTML, Markdown images, unverified URLs, forged bot markers, `@mentions`, line-leading `/slash` commands, and `Closes/Fixes/Resolves #N` keywords. Any failure discards all model text and posts a static `rejected_output` notice with the Actions run link.
+- **Trigger & corpus window:** Evaluates `pull_request` (`opened`, `synchronize`, `reopened`, `ready_for_review` targeting `main`) and maintainer `workflow_dispatch` (`pr_number`, `head_sha`, `force_rereview`). Collects exact PR files/diff (up to 60 files / 24,000 chars) alongside up to **100 Open PRs**, **recently merged PRs within 90 days (max 100)**, and **200 Open+Closed Issues**.
+- **Same-repo citation verifier:** Every cited overlap must exist in the collected corpus with matching type (`open_pr`, `merged_pr`, `open_issue`, `closed_issue`), be non-self (`number != pr_number`), and bind to the live `head_sha`. Unverified citations trigger `rejected_output`.
+- **Fork PR isolation:** Never uses `pull_request_target`. Fork PRs on `pull_request` events execute zero paid calls and fail closed (`unverified_fork_handoff`) until a write-permission maintainer triggers `workflow_dispatch` bound to the exact inspected `head_sha`.
+- **Fail-closed error matrix:** `duplicate_block`, `corpus_truncated`, `head_sha_drift`, `budget_exhausted`, `model_unavailable`, `rejected_output`, and `unverified_fork_handoff` all exit non-zero on `pr-duplicate-gate` to block merge while leaving the PR open (never auto-closing, auto-merging, or editing PRs).
 
-## DeepSeek Configuration, Budget, and Kill Switch
+## Provider, `billing_class`, and Daily Budget Ledger
 
-- **Provider & model:** `deepseek` / `deepseek-flash` (official API model ID for DeepSeek-V4.1-Flash) via `https://api.deepseek.com/chat/completions` (`allowed_hosts: ["api.deepseek.com"]`, cross-host redirects blocked). Sending repository diffs, Issue bodies, and comments to DeepSeek is approved for authorized runs; secret values are never logged or sent to candidate tests. Non-2xx HTTP error details are secret-redacted before logging.
-- **Required GitHub Secret:** Configure `DEEPSEEK_API_KEY` in Repository Settings -> Secrets and variables -> Actions.
-- **Per-review & daily ceilings:** Max 1 primary call + max 1 transient retry, 60s timeout, <= 24,000 input tokens, <= 8,192 output tokens (shared with `deepseek-flash` default thinking/reasoning tokens), conservative `$0.10`/review, and `$1.00`/UTC-day hard ceiling (max 10 started `review` jobs per UTC day). Configure a hard account spending limit in the DeepSeek console as defense in depth.
-- **Optional non-secret repo variables:** `ISSUE_REVIEW_MODEL`, `ISSUE_REVIEW_API_ENDPOINT`, `ISSUE_REVIEW_ALLOWED_HOSTS`, `ISSUE_REVIEW_AUTO_CLOSE_COMPLETED`, `ISSUE_REVIEW_PUBLISHER_APP_ID`, `ISSUE_REVIEW_PUBLISHER_USER_ID`, `ISSUE_REVIEW_PUBLISHER_LOGIN`.
-- **Disable switch:** Set repository variable `ISSUE_REVIEW_DISABLED=true` to halt all automated collection, test runs, model calls, and comments immediately.
-
-## Dual-Digest Maintainer Approval (`completed` Auto-Closure)
-
-Automatic `completed` closure is enabled **only** when all required approved tests pass, all `AC-*` criteria have fresh evidence, the Issue is not a duplicate, the snapshot has not drifted, and a collaborator with write permission has posted a comment containing:
-
-```text
-approve-acceptance: criteria_digest=<64-hex-sha256> test_plan_digest=<64-hex-sha256>
-```
-
-Editing any acceptance criterion changes `criteria_digest` and immediately invalidates prior closure approval (even when `test_plan_digest` is unchanged), keeping the Issue open until renewed maintainer approval is posted. Self-written approval text in the Issue body, ordinary comments, and model verdicts grant zero approval.
+- **Model:** `deepseek` / `deepseek-flash` (`https://api.deepseek.com/chat/completions`, `DEEPSEEK_API_KEY`, Thinking Mode preserved, `max_output_tokens: 8192`), with outer ```` ```json ```` fence stripping, cross-host redirect blocking, redacted HTTP 4xx/5xx logging, and `finish_reason`/`completion_tokens` diagnostics.
+- **Ceilings & ledger:** Max 1 primary call + 1 retry, 60s timeout, `<= 24,000` input tokens, `<= 8,192` output tokens, `$0.10`/review, `$1.00`/UTC day (`10` paid reviews/day). Both `review` jobs paginate workflow runs, jobs, and check-run annotations completely, normalize timestamps to UTC, and fail closed (`BudgetLedgerError` -> `budget_exhausted`, `billing_class=non_billed`) on any missing, truncated, or ambiguous metadata.
+- **Disable switch:** Set repository variable `ISSUE_REVIEW_DISABLED=true` to halt both automated pipelines immediately.
 
 ## Explicit Assumptions and Trade-offs
 
-- **Conservative daily budget ledger:** GitHub Actions lacks a shared external billing database; serializing `review` jobs and counting started `review` jobs in the current UTC day at `$0.10`/run prevents overspend across runs without external infrastructure, at the cost of counting failed/cancelled started review jobs conservatively toward the 10-run/day ceiling.
-- **Bounded historical duplicate corpus:** Duplicate lookup inspects at most 200 recently updated Open+Closed Issues (4 pages of 50) and reports truncation status explicitly when exceeded.
-- **Per-Issue coalescing:** Rapid edits/comments cancel superseded runs for the same Issue to reflect the latest state, meaning intermediate revisions are not reviewed individually.
-- **Freshness window:** Re-fetching Issue/PR state immediately before publishing narrows race windows under GitHub API eventual consistency, though GitHub does not provide cross-resource atomic transactions.
-- **Cache isolation vs. OS isolation:** `cache-mode: none` blocks Actions cache reads/writes across jobs; it does not by itself provide full OS/VM escape resistance against arbitrary candidate code, which is why only commands registered in `TRUSTED_TEST_REGISTRY` inside `tools/issue_acceptance/test_runner.py` can run.
-- **Read-only `GITHUB_TOKEN` collaborator fallback:** On personal repositories, all `COLLABORATOR` accounts hold write access, so falling back to `author_association` (`OWNER`/`MEMBER`/`COLLABORATOR`) on HTTP 403 preserves strict `contents: read` isolation on `collect`. On GitHub Organization repositories that assign `read` or `triage` collaborator roles without write access, configure a narrow read-only PAT or GitHub App token with collaborator-permission read scope if stricter role distinction is required.
+- **Bootstrap branch-protection order:** Additive `main` branch protection (`pr-duplicate-gate` paired with existing `unittest` and 1 approving review) is applied immediately after the bootstrap PR merges so the initial PR is not deadlocked while `tools/pr_duplicate_gate/` is absent on `main`.
+- **Independent per-workflow ledgers:** `issue-acceptance.yml` and `pr-duplicate-gate.yml` each enforce a conservative `$1.00`/UTC-day (`10` run) ledger via GitHub Actions run/job APIs without an external database; set a hard spending cap in the DeepSeek console as defense in depth.
+- **Local PR gate engine vs. upstream reusable Issue engine:** `ai-check-issue` `v0.4.0` provides the reusable workflow for Issue acceptance, whereas the PR duplicate gate runs from local stdlib modules in `tools/pr_duplicate_gate/` with `ref: main` checkout isolation.
+- **Bounded corpus & fail-closed truncation:** Bounding Open PRs (100), merged PRs (90d / 100), and Issues (200) keeps prompts inside token limits while failing closed whenever truncation occurs.
+- **Fork PR maintainer dispatch:** Fork PRs do not receive `DEEPSEEK_API_KEY` or `pull-requests: write` automatically; maintainers trigger `workflow_dispatch` with the verified `head_sha` when ready to evaluate a fork PR.
+- **Read-only `GITHUB_TOKEN` collaborator fallback:** Personal-repo `author_association` fallback on HTTP 403 preserves `contents: read` on `collect`; multi-role GitHub Organization repositories would require a narrow read-only token for stricter `read`/`triage` role separation.

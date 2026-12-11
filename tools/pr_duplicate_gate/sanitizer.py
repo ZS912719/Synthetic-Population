@@ -1,10 +1,12 @@
-"""Untrusted text sanitization, randomized nonce wrapping, and secret redaction."""
+"""Untrusted text sanitization, randomized nonce envelopes, hashing, and secret redaction."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import secrets
-from typing import Iterable
+from typing import Any, Iterable
 
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
@@ -14,6 +16,12 @@ _NONCE_PREFIX_RE = re.compile(r"<<<(?:END_)?UNTRUSTED_DATA_[A-Za-z0-9_:-]*>>>")
 def generate_nonce() -> str:
     """Return a fresh per-run 128-bit cryptographic nonce hex string."""
     return secrets.token_hex(16)
+
+
+def sha256_canonical(obj: Any) -> str:
+    """Compute a deterministic SHA-256 hex digest for JSON-serializable metadata."""
+    encoded = json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def normalize_and_strip(text: str, nonce: str | None = None) -> str:
@@ -68,7 +76,7 @@ def truncate_to_token_budget(text: str, max_tokens: int) -> tuple[str, bool]:
 
 
 def redact_secrets(text: str, secret_values: Iterable[str]) -> str:
-    """Scrub any known secret strings before logging or sending diagnostics."""
+    """Scrub any known secret strings before logging or returning diagnostics."""
     result = text
     for secret in secret_values:
         if secret and len(secret) >= 4:

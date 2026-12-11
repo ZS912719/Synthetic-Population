@@ -1,22 +1,29 @@
-"""Configuration loading and validation for the Issue acceptance pipeline."""
+"""Configuration loading and validation for the PR duplicate-functionality merge gate."""
 
 from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+DEFAULT_PROVIDER_NAME = "deepseek"
+DEFAULT_MODEL = "deepseek-flash"
+DEFAULT_ENDPOINT = "https://api.deepseek.com/chat/completions"
+DEFAULT_ALLOWED_HOSTS = ("api.deepseek.com",)
+DEFAULT_API_KEY_SECRET = "DEEPSEEK_API_KEY"
+DEFAULT_THINKING_MAX_OUTPUT_TOKENS = 8192
+
 
 class ConfigError(ValueError):
-    """Raised when non-secret pipeline configuration is invalid or unverifiable."""
+    """Raised when non-secret pipeline configuration is invalid."""
 
 
 @dataclass(frozen=True)
 class ProviderConfig:
-    """Model provider connection and policy settings (without secrets)."""
+    """Model provider connection settings (without secrets)."""
 
     name: str
     model: str
@@ -24,11 +31,12 @@ class ProviderConfig:
     allowed_hosts: tuple[str, ...]
     api_key_secret_name: str
     data_sharing_approved: bool
+    thinking_mode: bool = True
 
 
 @dataclass(frozen=True)
 class BudgetConfig:
-    """Per-review and daily aggregate budget limits."""
+    """Per-review and UTC-day budget limits."""
 
     max_primary_calls_per_review: int
     max_retries_per_review: int
@@ -42,17 +50,26 @@ class BudgetConfig:
 
 
 @dataclass(frozen=True)
-class CorpusConfig:
-    """Pagination and size limits for historical Open+Closed Issue lookup."""
+class PrGateCorpusConfig:
+    """Corpus bounds for PR diff, Open PRs, recently merged PRs, and Open/Closed Issues."""
 
+    status_check_name: str
+    open_pr_max: int
+    open_pr_max_pages: int
+    merged_pr_window_days: int
+    merged_pr_max: int
+    merged_pr_max_pages: int
     max_historical_issues: int
-    max_pages: int
+    issue_max_pages: int
     per_page: int
+    max_diff_files: int
+    max_diff_chars: int
+    fork_pr_mode: str
 
 
 @dataclass(frozen=True)
 class PublisherIdentityConfig:
-    """Trusted GitHub identity metadata required to trust review markers."""
+    """Trusted GitHub identity metadata required to trust gate comment markers."""
 
     expected_bot_login: str
     expected_bot_user_id: int | None
@@ -61,35 +78,17 @@ class PublisherIdentityConfig:
 
 
 @dataclass(frozen=True)
-class AuthorizedBot:
-    """Explicitly allowlisted implementation bot identity."""
-
-    login: str
-    user_id: int
-    actor_type: str = "Bot"
-
-
-@dataclass(frozen=True)
-class PipelineConfig:
-    """Top-level validated pipeline configuration."""
+class PrGateConfig:
+    """Top-level validated configuration for the PR duplicate-functionality gate."""
 
     repository: str
     default_branch: str
-    review_scope: str
-    authorized_permission_levels: tuple[str, ...]
-    authorized_implementation_bots: tuple[AuthorizedBot, ...]
-    external_contributor_policy: str
-    coalesce_per_issue: bool
-    comment_mode: str
-    auto_close_completed: bool
-    auto_close_duplicates: bool
     provider: ProviderConfig
     budget: BudgetConfig
-    corpus: CorpusConfig
+    pr_gate: PrGateCorpusConfig
     publisher_identity: PublisherIdentityConfig
     reviewer_version: str
     disabled: bool = False
-    extra: dict[str, Any] = field(default_factory=dict)
 
     @property
     def owner_repo(self) -> tuple[str, str]:
@@ -108,6 +107,10 @@ def validate_https_endpoint(endpoint: str, allowed_hosts: tuple[str, ...]) -> No
         raise ConfigError(f"Endpoint host {host!r} is not in allowed_hosts {sorted(allowed)}")
 
 
+def _non_empty_env(environ: dict[str, str], key: str) -> str:
+    return str(environ.get(key) or "").strip()
+
+
 def _parse_optional_int(value: str | int | None, label: str) -> int | None:
     if value is None:
         return None
@@ -115,7 +118,7 @@ def _parse_optional_int(value: str | int | None, label: str) -> int | None:
         raise ConfigError(f"{label} must be an integer, not bool")
     if isinstance(value, int):
         return value
-    raw = value.strip()
+    raw = str(value).strip()
     if not raw or raw.lower() == "null":
         return None
     try:
@@ -127,15 +130,15 @@ def _parse_optional_int(value: str | int | None, label: str) -> int | None:
 def _parse_bool(value: str | bool) -> bool:
     if isinstance(value, bool):
         return value
-    return value.strip().lower() in {"1", "true", "yes", "on"}
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
 
 
 def load_config(
     config_path: Path | str,
     env: dict[str, str] | None = None,
-) -> PipelineConfig:
-    """Load, override with approved non-secret env vars, and validate config."""
-    environ = os.environ if env is None else env
+) -> PrGateConfig:
+    """Load, apply non-empty env overrides, and validate PR duplicate gate configuration."""
+    environ = dict(os.environ) if env is None else env
     path = Path(config_path)
     if not path.is_file():
         raise ConfigError(f"Configuration file not found: {path}")
@@ -151,38 +154,41 @@ def load_config(
     if "/" not in repository:
         raise ConfigError(f"Invalid repository identifier: {repository!r}")
 
-    if raw.get("auto_close_duplicates", False) is not False:
-        raise ConfigError("auto_close_duplicates must always be false")
-
     prov_raw = raw.get("provider") or {}
-    endpoint = str(environ.get("ISSUE_REVIEW_API_ENDPOINT") or prov_raw.get("endpoint", "")).strip()
-    hosts_override = environ.get("ISSUE_REVIEW_ALLOWED_HOSTS", "").strip()
+    provider_name = str(prov_raw.get("name") or "").strip() or DEFAULT_PROVIDER_NAME
+    model = _non_empty_env(environ, "ISSUE_REVIEW_MODEL") or str(prov_raw.get("model") or "").strip() or DEFAULT_MODEL
+    endpoint = (
+        _non_empty_env(environ, "ISSUE_REVIEW_API_ENDPOINT")
+        or str(prov_raw.get("endpoint") or "").strip()
+        or DEFAULT_ENDPOINT
+    )
+    hosts_override = _non_empty_env(environ, "ISSUE_REVIEW_ALLOWED_HOSTS")
     if hosts_override:
         allowed_hosts = tuple(h.strip().lower() for h in hosts_override.split(",") if h.strip())
     else:
-        allowed_hosts = tuple(str(h).strip().lower() for h in prov_raw.get("allowed_hosts", []) if str(h).strip())
+        raw_hosts = [str(h).strip().lower() for h in prov_raw.get("allowed_hosts", []) if str(h).strip()]
+        allowed_hosts = tuple(raw_hosts) if raw_hosts else DEFAULT_ALLOWED_HOSTS
     validate_https_endpoint(endpoint, allowed_hosts)
 
-    model = str(environ.get("ISSUE_REVIEW_MODEL") or prov_raw.get("model", "")).strip()
-    if not model:
-        raise ConfigError("provider.model must be non-empty")
-
+    thinking_mode = bool(prov_raw.get("thinking_mode", model == DEFAULT_MODEL))
     provider = ProviderConfig(
-        name=str(prov_raw.get("name", "")).strip() or "deepseek",
+        name=provider_name,
         model=model,
         endpoint=endpoint,
         allowed_hosts=allowed_hosts,
-        api_key_secret_name=str(prov_raw.get("api_key_secret_name", "")).strip() or "DEEPSEEK_API_KEY",
+        api_key_secret_name=str(prov_raw.get("api_key_secret_name") or "").strip() or DEFAULT_API_KEY_SECRET,
         data_sharing_approved=bool(prov_raw.get("data_sharing_approved", False)),
+        thinking_mode=thinking_mode,
     )
 
     bud_raw = raw.get("budget") or {}
+    default_out_tokens = DEFAULT_THINKING_MAX_OUTPUT_TOKENS if thinking_mode else 4096
     budget = BudgetConfig(
         max_primary_calls_per_review=int(bud_raw.get("max_primary_calls_per_review", 1)),
         max_retries_per_review=int(bud_raw.get("max_retries_per_review", 1)),
         timeout_seconds=int(bud_raw.get("timeout_seconds", 60)),
         max_input_tokens=int(bud_raw.get("max_input_tokens", 24000)),
-        max_output_tokens=int(bud_raw.get("max_output_tokens", 4000)),
+        max_output_tokens=int(bud_raw.get("max_output_tokens", default_out_tokens)),
         max_cost_usd_per_review=float(bud_raw.get("max_cost_usd_per_review", 0.10)),
         daily_budget_usd=float(bud_raw.get("daily_budget_usd", 1.00)),
         accounting_period=str(bud_raw.get("accounting_period", "utc_day")),
@@ -192,18 +198,31 @@ def load_config(
         raise ConfigError("Invalid budget call/retry limits")
     if budget.daily_budget_usd <= 0 or budget.max_cost_usd_per_review <= 0:
         raise ConfigError("Budget dollar limits must be positive")
+    if budget.max_output_tokens < 256:
+        raise ConfigError("budget.max_output_tokens must be >= 256")
 
-    corp_raw = raw.get("corpus") or {}
-    corpus = CorpusConfig(
-        max_historical_issues=int(corp_raw.get("max_historical_issues", 200)),
-        max_pages=int(corp_raw.get("max_pages", 4)),
-        per_page=int(corp_raw.get("per_page", 50)),
+    gate_raw: dict[str, Any] = raw.get("pr_duplicate_gate") or {}
+    pr_gate = PrGateCorpusConfig(
+        status_check_name=str(gate_raw.get("status_check_name", "pr-duplicate-gate")).strip() or "pr-duplicate-gate",
+        open_pr_max=int(gate_raw.get("open_pr_max", 100)),
+        open_pr_max_pages=int(gate_raw.get("open_pr_max_pages", 2)),
+        merged_pr_window_days=int(gate_raw.get("merged_pr_window_days", 90)),
+        merged_pr_max=int(gate_raw.get("merged_pr_max", 100)),
+        merged_pr_max_pages=int(gate_raw.get("merged_pr_max_pages", 4)),
+        max_historical_issues=int(gate_raw.get("max_historical_issues", 200)),
+        issue_max_pages=int(gate_raw.get("issue_max_pages", 4)),
+        per_page=int(gate_raw.get("per_page", 50)),
+        max_diff_files=int(gate_raw.get("max_diff_files", 60)),
+        max_diff_chars=int(gate_raw.get("max_diff_chars", 24000)),
+        fork_pr_mode=str(gate_raw.get("fork_pr_mode", "maintainer_dispatch")).strip() or "maintainer_dispatch",
     )
+    if pr_gate.merged_pr_window_days < 1 or pr_gate.merged_pr_max < 1 or pr_gate.open_pr_max < 1:
+        raise ConfigError("PR gate window/count bounds must be positive")
 
     pub_raw = raw.get("publisher_identity") or {}
-    pub_login = str(environ.get("ISSUE_REVIEW_PUBLISHER_LOGIN") or pub_raw.get("expected_bot_login", "")).strip()
-    raw_user_id = str(environ.get("ISSUE_REVIEW_PUBLISHER_USER_ID") or "").strip()
-    raw_app_id = str(environ.get("ISSUE_REVIEW_PUBLISHER_APP_ID") or "").strip()
+    pub_login = _non_empty_env(environ, "ISSUE_REVIEW_PUBLISHER_LOGIN") or str(pub_raw.get("expected_bot_login", "")).strip()
+    raw_user_id = _non_empty_env(environ, "ISSUE_REVIEW_PUBLISHER_USER_ID")
+    raw_app_id = _non_empty_env(environ, "ISSUE_REVIEW_PUBLISHER_APP_ID")
     pub_user_id = _parse_optional_int(
         raw_user_id if raw_user_id else pub_raw.get("expected_bot_user_id"),
         "publisher_identity.expected_bot_user_id",
@@ -225,42 +244,16 @@ def load_config(
         expected_app_id=pub_app_id,
     )
 
-    bots = []
-    for item in raw.get("authorized_implementation_bots", []):
-        if isinstance(item, dict) and item.get("login") and item.get("user_id") is not None:
-            bots.append(
-                AuthorizedBot(
-                    login=str(item["login"]),
-                    user_id=int(item["user_id"]),
-                    actor_type=str(item.get("actor_type", "Bot")),
-                )
-            )
+    disabled_raw = _non_empty_env(environ, "ISSUE_REVIEW_DISABLED")
+    disabled = _parse_bool(disabled_raw) if disabled_raw else bool(raw.get("disabled", False))
 
-    auto_close_raw = environ.get("ISSUE_REVIEW_AUTO_CLOSE_COMPLETED")
-    auto_close_completed = (
-        _parse_bool(auto_close_raw)
-        if auto_close_raw is not None and auto_close_raw.strip() != ""
-        else bool(raw.get("auto_close_completed", False))
-    )
-    disabled = _parse_bool(environ.get("ISSUE_REVIEW_DISABLED", "false"))
-
-    return PipelineConfig(
+    return PrGateConfig(
         repository=repository,
-        default_branch=str(raw.get("default_branch", "main")),
-        review_scope=str(raw.get("review_scope", "all_issues_and_non_bot_comments")),
-        authorized_permission_levels=tuple(
-            str(x).strip().lower() for x in raw.get("authorized_permission_levels", ["admin", "maintain", "write"])
-        ),
-        authorized_implementation_bots=tuple(bots),
-        external_contributor_policy=str(raw.get("external_contributor_policy", "silent_wait")),
-        coalesce_per_issue=bool(raw.get("coalesce_per_issue", True)),
-        comment_mode=str(raw.get("comment_mode", "single_summary")),
-        auto_close_completed=auto_close_completed,
-        auto_close_duplicates=False,
+        default_branch=str(raw.get("default_branch", "main")).strip() or "main",
         provider=provider,
         budget=budget,
-        corpus=corpus,
+        pr_gate=pr_gate,
         publisher_identity=publisher_identity,
-        reviewer_version=str(raw.get("reviewer_version", "0.2.0")),
+        reviewer_version=str(raw.get("reviewer_version", "0.4.0")),
         disabled=disabled,
     )

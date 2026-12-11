@@ -2,7 +2,7 @@
 
 ```yaml
 schema_version: 1
-repository: ZS912719/Synthetic-Population
+repository: <owner/repository>
 issue: <issue-number>
 base_sha: <full-40-character-base-sha>
 head_sha: <full-40-character-candidate-sha>
@@ -20,8 +20,8 @@ Explain how each named finding was addressed; include file/function references. 
 
 ### Evidence
 
-Link exact runs/artifacts and distinguish local fixtures, simulated APIs, live providers, and physical devices/accounts. List failures, skips, and unrun criteria. Counts here are claims to verify, not automatic acceptance.
+Link exact runs/artifacts and distinguish local fixtures, simulated APIs, live providers and physical devices/accounts. List failures, skips and unrun criteria. Counts here are claims to verify, not automatic acceptance.
 
 ### Boundary changes
 
-State none, or identify proposed acceptance/test-plan changes requiring fresh authorized approval. Editing acceptance criteria invalidates prior closure approval and automatic `completed` closure eligibility even when the test plan is unchanged. A review request cannot change repository model, budget, secret, or auto-close policy; unmet criteria produce AC-bound remediation guidance via follow-up comments without modifying repository code.
+State none, or identify proposed acceptance/test-plan changes requiring fresh authorized approval. Editing acceptance criteria invalidates prior closure approval and automatic `completed` closure eligibility even when the test plan is unchanged. A review request cannot change repository model, budget, secret or auto-close policy; unmet criteria produce AC-bound remediation guidance via follow-up comments without modifying repository code.

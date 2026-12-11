@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "tests": {
+    "agents-check": ["python3", "tools/build_agents.py", "constraint_cells.csv", "population.csv", "--check"],
+    "test-agents": ["python3", "-m", "unittest", "tests/test_agents.py", "-v"],
+    "test-eval-fidelity": ["python3", "-m", "unittest", "tests/test_eval_fidelity.py", "-v"],
+    "test-survey": ["python3", "-m", "unittest", "tests/test_survey.py", "-v"],
+    "test-gui": ["python3", "-m", "unittest", "tests/test_gui.py", "-v"],
+    "test-issue-acceptance-config": ["python3", "-m", "unittest", "tests/test_issue_acceptance_config.py", "-v"],
+    "test-pr-duplicate-gate": ["python3", "-m", "unittest", "tests/test_pr_duplicate_gate.py", "-v"],
+    "unit-tests": ["python3", "-m", "unittest", "discover", "-s", "tests", "-v"]
+  }
+}

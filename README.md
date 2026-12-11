@@ -568,10 +568,10 @@ Avec `--dmu 0`, le dé-clonage n'a plus de terme de distinctes : le score d'un m
 Déjà testé sans gain : dé-clonage après chaque colonne, cycles à trois individus, recuit, rayon 2, doubles échanges sur
 deux ensembles S différents.
 
-## Automated GitHub Issue Acceptance Pipeline
+## Automated GitHub Issue Acceptance and PR Gate Pipelines
 
-This repository integrates an isolated GitHub Actions Issue triage and acceptance re-review pipeline in [the workflow](.github/workflows/issue-acceptance.yml) and [the Python stdlib engine](tools/issue_acceptance/cli.py).
+This repository uses the `ai-check-issue` `v0.4.0` SHA-pinned reusable Issue review workflow in [.github/workflows/issue-acceptance.yml](.github/workflows/issue-acceptance.yml) (with trusted test allowlist [.github/issue-acceptance/test-registry.json](.github/issue-acceptance/test-registry.json)) alongside a fail-closed PR duplicate-functionality merge gate in [.github/workflows/pr-duplicate-gate.yml](.github/workflows/pr-duplicate-gate.yml) and [tools/pr_duplicate_gate/cli.py](tools/pr_duplicate_gate/cli.py).
 
-- **Documentation:** See [docs/issue-acceptance.md](docs/issue-acceptance.md) for architecture, actor gating, randomized-nonce prompt-injection isolation, dual-digest (`criteria_digest` + `test_plan_digest`) maintainer approval syntax, daily `$1.00` budget controls, and explicit trade-offs.
-- **Activation secret:** Configure `DEEPSEEK_API_KEY` in GitHub Repository Settings -> Secrets and variables -> Actions (model `deepseek-flash`, policy config in [.github/issue-acceptance/config.json](.github/issue-acceptance/config.json)).
+- **Documentation:** See [docs/issue-acceptance.md](docs/issue-acceptance.md) for the updated architecture diagram, Open Milestones triage policy (`auto_close_not_planned: false`), PR duplicate-functionality merge gate (`90d` / `100` merged PR window, Fork PR `maintainer_dispatch` isolation), randomized-nonce prompt-injection isolation, dual-digest (`criteria_digest` + `test_plan_digest`) maintainer approval syntax, daily `$1.00` budget ledger controls, and explicit trade-offs.
+- **Activation secret:** Configure `DEEPSEEK_API_KEY` in GitHub Repository Settings -> Secrets and variables -> Actions (default `deepseek` / `deepseek-flash`, Thinking Mode enabled with `max_output_tokens: 8192`, policy config in [.github/issue-acceptance/config.json](.github/issue-acceptance/config.json)).
 - **Local offline verification:** Run `python -m unittest discover -s tests -v` (set `NO_PROXY=127.0.0.1,localhost` if a local HTTP proxy intercepts loopback connections).
